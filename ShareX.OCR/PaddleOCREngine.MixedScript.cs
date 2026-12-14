@@ -308,7 +308,9 @@ public sealed partial class PaddleOCREngine
                         continue;
                     }
 
-                    if (latCand is { Score: >= 0.88f } lc)
+                    bool cyrillicDominant = TextPostProcessor.CountUniqueCyrillic(tt.CoreToken) >
+                        TextPostProcessor.CountUniqueLatin(tt.CoreToken);
+                    if (!cyrillicDominant && latCand is { Score: >= 0.88f } lc)
                     {
                         string lcTrim = lc.Text.Trim();
                         string lcCore = TrimOuterPunct(lcTrim);

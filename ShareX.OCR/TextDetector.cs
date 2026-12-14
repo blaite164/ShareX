@@ -169,11 +169,34 @@ internal sealed class TextDetector : IDisposable
             }
 
             candidates++;
-            (List<SKPoint> edgePixels, List<SKPoint> allPixels, int pixelCount, float meanProb) = CollectRegion(probabilities, visited, pending, start, width, height);
+            (List<SKPoint> edgePixels, List<SKPoint> allPixels, int pixelCount, float meanProb) = CollectRegion(probabilities, visited, pending, start, width, height, _threshold);
             (SKPoint[] box, float shortSide) = Geometry.MinAreaRect(Geometry.ConvexHull(edgePixels));
 
             float boxArea = SKPoint.Distance(box[0], box[1]) * SKPoint.Distance(box[0], box[3]);
             float fillRatio = pixelCount / Math.Max(1f, boxArea);
+
+            if (sourceBitmap != null && pixelCount >= 120 && meanProb >= 0.60f && fillRatio < 0.56f && shortSide >= 12f)
+            {
+                List<SKPoint> arcPoints = BuildScaledArcPoints(allPixels, probabilities, width, scaleX, scaleY);
+                SKBitmap? unwarped = TryUnwarpArcCrop(sourceBitmap, arcPoints);
+                if (unwarped != null)
+                {
+                    yield return new DetectedTextBox(box, unwarped);
+                    continue;
+                }
+            }
+
+            if (shortSide >= 42f && pixelCount >= 2500 &&
+                TrySplitMergedComponent(probabilities, width, height, allPixels, pixelCount, shortSide, boxArea) is { } splitSubBoxes)
+            {
+                foreach (SKPoint[] subBox in splitSubBoxes)
+                {
+                    yield return new DetectedTextBox(subBox);
+                }
+
+                continue;
+            }
+
             float boxScore = GetBoxScore(probabilities, width, height, box);
             float effectiveScore = (fillRatio >= 0.45f && boxScore >= _boxThreshold * 0.72f)
                 ? Math.Max(boxScore, meanProb)
@@ -187,26 +210,143 @@ internal sealed class TextDetector : IDisposable
                     yield return new DetectedTextBox(expanded);
                 }
             }
-            else if (sourceBitmap != null && pixelCount >= 120 && meanProb >= 0.65f && fillRatio < 0.45f && shortSide >= 12f)
-            {
-                List<SKPoint> scaledPoints = new(allPixels.Count);
-                for (int k = 0; k < allPixels.Count; k++)
-                {
-                    scaledPoints.Add(new SKPoint(allPixels[k].X * scaleX, allPixels[k].Y * scaleY));
-                }
-
-                SKBitmap? unwarped = TryUnwarpArcCrop(sourceBitmap, scaledPoints);
-                if (unwarped != null)
-                {
-                    (SKPoint[] expanded, float _) = Geometry.Unclip(box, _unclipRatio);
-                    yield return new DetectedTextBox(expanded, unwarped);
-                }
-            }
         }
     }
 
+    private List<SKPoint> BuildScaledArcPoints(List<SKPoint> allPixels, float[] probabilities, int width, float scaleX, float scaleY)
+    {
+        float coreThreshold = Math.Max(_threshold, 0.45f);
+        List<SKPoint> corePoints = new(allPixels.Count);
+        for (int k = 0; k < allPixels.Count; k++)
+        {
+            int px = (int)allPixels[k].X;
+            int py = (int)allPixels[k].Y;
+            if (probabilities[(py * width) + px] >= coreThreshold)
+            {
+                corePoints.Add(new SKPoint(allPixels[k].X * scaleX, allPixels[k].Y * scaleY));
+            }
+        }
+
+        if (corePoints.Count >= 60)
+        {
+            return corePoints;
+        }
+
+        List<SKPoint> scaledPoints = new(allPixels.Count);
+        for (int k = 0; k < allPixels.Count; k++)
+        {
+            scaledPoints.Add(new SKPoint(allPixels[k].X * scaleX, allPixels[k].Y * scaleY));
+        }
+
+        return scaledPoints;
+    }
+
+    private List<SKPoint[]>? TrySplitMergedComponent(
+        float[] probabilities,
+        int width,
+        int height,
+        List<SKPoint> parentPixels,
+        int parentCount,
+        float parentShortSide,
+        float parentArea)
+    {
+        if (parentPixels.Count == 0 || parentArea <= 0f)
+        {
+            return null;
+        }
+
+        int minX = width, minY = height, maxX = -1, maxY = -1;
+        bool[] inParent = new bool[width * height];
+        for (int i = 0; i < parentPixels.Count; i++)
+        {
+            int x = (int)parentPixels[i].X;
+            int y = (int)parentPixels[i].Y;
+            inParent[(y * width) + x] = true;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+        }
+
+        float[] subThresholds = [Math.Min(0.46f, _threshold + 0.15f), Math.Min(0.48f, _threshold + 0.25f)];
+        int minSubPixels = Math.Max(180, (int)(parentCount * 0.06f));
+
+        foreach (float subThresh in subThresholds)
+        {
+            if (subThresh <= _threshold + 0.02f)
+            {
+                continue;
+            }
+
+            bool[] subVisited = new bool[width * height];
+            Stack<int> subPending = new();
+            List<SKPoint[]> subBoxes = [];
+            float subAreaSum = 0f;
+            float maxSubShort = 0f;
+
+            for (int y = minY; y <= maxY; y++)
+            {
+                int rowOffset = y * width;
+                for (int x = minX; x <= maxX; x++)
+                {
+                    int idx = rowOffset + x;
+                    if (!inParent[idx] || subVisited[idx] || probabilities[idx] <= subThresh)
+                    {
+                        continue;
+                    }
+
+                    (List<SKPoint> subEdge, _, int subCount, float subMean) = CollectRegion(
+                        probabilities, subVisited, subPending, idx, width, height, subThresh, inParent);
+                    if (subCount < minSubPixels)
+                    {
+                        continue;
+                    }
+
+                    (SKPoint[] subBox, float subShort) = Geometry.MinAreaRect(Geometry.ConvexHull(subEdge));
+                    float subBoxScore = GetBoxScore(probabilities, width, height, subBox);
+                    float subArea = SKPoint.Distance(subBox[0], subBox[1]) * SKPoint.Distance(subBox[0], subBox[3]);
+                    float subFill = subCount / Math.Max(1f, subArea);
+                    float subEff = (subFill >= 0.45f && subBoxScore >= _boxThreshold * 0.72f)
+                        ? Math.Max(subBoxScore, subMean)
+                        : subBoxScore;
+
+                    if (subShort < MinBoxSize || subEff < _boxThreshold)
+                    {
+                        continue;
+                    }
+
+                    (SKPoint[] expanded, float expandedShort) = Geometry.Unclip(subBox, _unclipRatio);
+                    if (expandedShort >= MinBoxSize + 2)
+                    {
+                        subBoxes.Add(expanded);
+                        subAreaSum += subArea;
+                        if (subShort > maxSubShort)
+                        {
+                            maxSubShort = subShort;
+                        }
+                    }
+                }
+            }
+
+            if (subBoxes.Count >= 2 && (subAreaSum <= parentArea * 0.85f || maxSubShort <= parentShortSide * 0.72f))
+            {
+                return subBoxes;
+            }
+        }
+
+        return null;
+    }
+
     // Flood fills one 8-connected region of text pixels and returns its edge and full pixel sets.
-    private (List<SKPoint> EdgePixels, List<SKPoint> AllPixels, int PixelCount, float MeanProb) CollectRegion(float[] probabilities, bool[] visited, Stack<int> pending, int start, int width, int height)
+    private static (List<SKPoint> EdgePixels, List<SKPoint> AllPixels, int PixelCount, float MeanProb) CollectRegion(
+        float[] probabilities,
+        bool[] visited,
+        Stack<int> pending,
+        int start,
+        int width,
+        int height,
+        float threshold,
+        bool[]? maskConstraint = null)
     {
         List<SKPoint> edgePixels = [];
         List<SKPoint> allPixels = [];
@@ -215,7 +355,16 @@ internal sealed class TextDetector : IDisposable
         visited[start] = true;
         pending.Push(start);
 
-        bool IsText(int x, int y) => x >= 0 && y >= 0 && x < width && y < height && probabilities[(y * width) + x] > _threshold;
+        bool IsText(int x, int y)
+        {
+            if (x < 0 || y < 0 || x >= width || y >= height)
+            {
+                return false;
+            }
+
+            int idx = (y * width) + x;
+            return (maskConstraint == null || maskConstraint[idx]) && probabilities[idx] > threshold;
+        }
 
         while (pending.Count > 0)
         {
@@ -264,47 +413,61 @@ internal sealed class TextDetector : IDisposable
             return null;
         }
 
-        double meanX = 0;
-        double meanY = 0;
-        for (int i = 0; i < n; i++)
-        {
-            meanX += points[i].X;
-            meanY += points[i].Y;
-        }
-        meanX /= n;
-        meanY /= n;
-
-        // Centered Kasa algebraic circle fit avoids catastrophic cancellation at large coordinates.
-        double sUU = 0, sVV = 0, sUV = 0, sUZ = 0, sVZ = 0;
-        for (int i = 0; i < n; i++)
-        {
-            double u = points[i].X - meanX;
-            double v = points[i].Y - meanY;
-            double z = (u * u) + (v * v);
-            sUU += u * u;
-            sVV += v * v;
-            sUV += u * v;
-            sUZ += u * z;
-            sVZ += v * z;
-        }
-
-        double det = (sUU * sVV) - (sUV * sUV);
-        if (Math.Abs(det) < 1e-6)
+        if (!TryFitCircleKasa(points, out double cx, out double cy))
         {
             return null;
         }
 
-        double cx = meanX + (((sVV * sUZ) - (sUV * sVZ)) / (2.0 * det));
-        double cy = meanY + (((sUU * sVZ) - (sUV * sUZ)) / (2.0 * det));
-
         double[] dists = new double[n];
         double[] angles = new double[n];
-        for (int i = 0; i < n; i++)
+        ComputePolar(points, cx, cy, dists, angles);
+
+        // Iteratively refine circle center using equally-weighted angular-bin radial midpoints so uneven glyph density cannot pull the center.
+        for (int iter = 0; iter < 2; iter++)
         {
-            double dx = points[i].X - cx;
-            double dy = points[i].Y - cy;
-            dists[i] = Math.Sqrt((dx * dx) + (dy * dy));
-            angles[i] = Math.Atan2(dy, dx);
+            List<SKPoint> binCenters = [];
+            const int refitBins = 48;
+            double binWidth = (2.0 * Math.PI) / refitBins;
+            for (int b = 0; b < refitBins; b++)
+            {
+                double a0 = -Math.PI + (b * binWidth);
+                double a1 = a0 + binWidth;
+                List<double> binDists = [];
+                for (int i = 0; i < n; i++)
+                {
+                    if (angles[i] >= a0 && angles[i] < a1)
+                    {
+                        binDists.Add(dists[i]);
+                    }
+                }
+
+                if (binDists.Count >= 8)
+                {
+                    binDists.Sort();
+                    double binMidR = binDists[binDists.Count / 2];
+                    double aMid = 0.5 * (a0 + a1);
+                    binCenters.Add(new SKPoint((float)(cx + (binMidR * Math.Cos(aMid))), (float)(cy + (binMidR * Math.Sin(aMid)))));
+                }
+            }
+
+            if (binCenters.Count < 6 || !TryFitCircleKasa(binCenters, out double newCx, out double newCy))
+            {
+                break;
+            }
+
+            double[] newDists = new double[n];
+            double[] newAngles = new double[n];
+            ComputePolar(points, newCx, newCy, newDists, newAngles);
+            double newR = Percentile(newDists, 0.50);
+            if (newR < 15.0 || newR > 2000.0)
+            {
+                break;
+            }
+
+            cx = newCx;
+            cy = newCy;
+            dists = newDists;
+            angles = newAngles;
         }
 
         double rMid = Percentile(dists, 0.50);
@@ -350,9 +513,17 @@ internal sealed class TextDetector : IDisposable
             return null;
         }
 
+        double meanY = 0;
+        for (int i = 0; i < n; i++)
+        {
+            meanY += points[i].Y;
+        }
+        meanY /= n;
+
         bool centerBelow = cy > meanY;
         int nBins = Math.Clamp((int)(aSpan * rMid / 6.0), 10, 60);
         List<double> binThicks = new(nBins);
+        List<double> binMids = new(nBins);
         double binStep = aSpan / nBins;
 
         for (int k = 0; k < nBins; k++)
@@ -371,7 +542,10 @@ internal sealed class TextDetector : IDisposable
             if (dk.Count >= 5)
             {
                 dk.Sort();
-                binThicks.Add(SortedPercentile(dk, 0.95) - SortedPercentile(dk, 0.05));
+                double rLo = SortedPercentile(dk, 0.05);
+                double rHi = SortedPercentile(dk, 0.95);
+                binThicks.Add(rHi - rLo);
+                binMids.Add(0.5 * (rLo + rHi));
             }
         }
 
@@ -381,13 +555,16 @@ internal sealed class TextDetector : IDisposable
         }
 
         binThicks.Sort();
+        binMids.Sort();
         double medThick = binThicks[binThicks.Count / 2];
-        if (medThick < 4.0 || medThick > rMid * 0.75)
+        rMid = binMids[binMids.Count / 2];
+        double sagitta = rMid * (1.0 - Math.Cos(Math.Min(aSpan, Math.PI) * 0.5));
+        if (medThick < 4.0 || medThick > rMid * 0.75 || sagitta < Math.Max(6.0, medThick * 0.35))
         {
             return null;
         }
 
-        double halfH = Math.Clamp(medThick * 0.78, 10.0, 26.0);
+        double halfH = Math.Clamp(medThick * 0.85, 10.0, Math.Min(rMid * 0.80, 180.0));
         double padA = (medThick * 0.9) / Math.Max(15.0, rMid);
         double arcLen = rMid * (aSpan + (2.0 * padA));
         int outH = Math.Clamp((int)Math.Round(2.0 * halfH * 1.5), 32, 256);
@@ -457,6 +634,62 @@ internal sealed class TextDetector : IDisposable
         }
 
         return output;
+    }
+
+    private static bool TryFitCircleKasa(List<SKPoint> points, out double cx, out double cy)
+    {
+        cx = 0;
+        cy = 0;
+        int n = points.Count;
+        if (n < 3)
+        {
+            return false;
+        }
+
+        double meanX = 0;
+        double meanY = 0;
+        for (int i = 0; i < n; i++)
+        {
+            meanX += points[i].X;
+            meanY += points[i].Y;
+        }
+        meanX /= n;
+        meanY /= n;
+
+        // Centered Kasa algebraic circle fit avoids catastrophic cancellation at large coordinates.
+        double sUU = 0, sVV = 0, sUV = 0, sUZ = 0, sVZ = 0;
+        for (int i = 0; i < n; i++)
+        {
+            double u = points[i].X - meanX;
+            double v = points[i].Y - meanY;
+            double z = (u * u) + (v * v);
+            sUU += u * u;
+            sVV += v * v;
+            sUV += u * v;
+            sUZ += u * z;
+            sVZ += v * z;
+        }
+
+        double det = (sUU * sVV) - (sUV * sUV);
+        if (Math.Abs(det) < 1e-6)
+        {
+            return false;
+        }
+
+        cx = meanX + (((sVV * sUZ) - (sUV * sVZ)) / (2.0 * det));
+        cy = meanY + (((sUU * sVZ) - (sUV * sUZ)) / (2.0 * det));
+        return true;
+    }
+
+    private static void ComputePolar(List<SKPoint> points, double cx, double cy, double[] dists, double[] angles)
+    {
+        for (int i = 0; i < points.Count; i++)
+        {
+            double dx = points[i].X - cx;
+            double dy = points[i].Y - cy;
+            dists[i] = Math.Sqrt((dx * dx) + (dy * dy));
+            angles[i] = Math.Atan2(dy, dx);
+        }
     }
 
     private static double Percentile(double[] values, double q)

@@ -292,6 +292,10 @@ internal static partial class TextPostProcessor
 
     public static bool HasUniqueLatin(string text) => text.Any(ch => IsLatin(ch) && !LatToCyr.ContainsKey(ch));
 
+    public static int CountUniqueCyrillic(string text) => text.Count(ch => IsCyrillic(ch) && !CyrToLat.ContainsKey(ch));
+
+    public static int CountUniqueLatin(string text) => text.Count(ch => IsLatin(ch) && !LatToCyr.ContainsKey(ch));
+
     public static bool AllCyrillicAreLookalikes(string text) => text.Where(IsCyrillic).All(CyrToLat.ContainsKey);
 
     public static string MapCyrToLat(string text)

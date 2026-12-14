@@ -1282,4 +1282,128 @@ internal static partial class TextPostProcessor
         fgColor = new SKColor((byte)(sumR / count), (byte)(sumG / count), (byte)(sumB / count), 255);
         return true;
     }
+
+    // Detects and strips continuous enclosing UI callout borders (e.g. a 1-2px blue frame tightly wrapping text)
+    // and pads the stripped interior with the interior background color.
+    public static SKBitmap? TryCleanEnclosingFrame(SKBitmap crop)
+    {
+        int w = crop.Width;
+        int h = crop.Height;
+        if (w < 16 || h < 10)
+        {
+            return null;
+        }
+
+        int yBandStart = Math.Max(2, h / 5);
+        int yBandEnd = Math.Min(h - 3, h - 1 - (h / 5));
+        if (yBandEnd < yBandStart || w <= 7)
+        {
+            return null;
+        }
+
+        List<float> lums = new((yBandEnd - yBandStart + 1) * (w - 6));
+        for (int y = yBandStart; y <= yBandEnd; y++)
+        {
+            for (int x = 3; x <= w - 4; x++)
+            {
+                SKColor c = crop.GetPixel(x, y);
+                lums.Add((0.299f * c.Red) + (0.587f * c.Green) + (0.114f * c.Blue));
+            }
+        }
+
+        if (lums.Count == 0)
+        {
+            return null;
+        }
+
+        lums.Sort();
+        float bgLum = lums[lums.Count / 2];
+
+        float RowBorderFraction(int y)
+        {
+            int count = 0;
+            for (int x = 2; x <= w - 3; x++)
+            {
+                SKColor c = crop.GetPixel(x, y);
+                float lum = (0.299f * c.Red) + (0.587f * c.Green) + (0.114f * c.Blue);
+                if (MathF.Abs(lum - bgLum) >= 28f)
+                {
+                    count++;
+                }
+            }
+
+            return (float)count / Math.Max(1, w - 4);
+        }
+
+        int maxHBorder = Math.Min(3, h / 4);
+        int y0 = 0;
+        for (int y = 0; y <= maxHBorder; y++)
+        {
+            if (RowBorderFraction(y) >= 0.65f)
+            {
+                y0 = y + 1;
+            }
+        }
+
+        int y1 = h;
+        for (int y = h - 1; y >= Math.Max(0, h - 1 - maxHBorder); y--)
+        {
+            if (RowBorderFraction(y) >= 0.65f)
+            {
+                y1 = y;
+            }
+        }
+
+        if (y0 == 0 && y1 == h)
+        {
+            return null;
+        }
+
+        float VerticalInteriorBorderFraction(int x)
+        {
+            int count = 0;
+            for (int y = y0; y < y1; y++)
+            {
+                SKColor c = crop.GetPixel(x, y);
+                float lum = (0.299f * c.Red) + (0.587f * c.Green) + (0.114f * c.Blue);
+                if (MathF.Abs(lum - bgLum) >= 28f)
+                {
+                    count++;
+                }
+            }
+
+            return (float)count / Math.Max(1, y1 - y0);
+        }
+
+        int maxWBorder = Math.Min(3, w / 10);
+        int x0 = 0;
+        for (int x = 0; x <= maxWBorder; x++)
+        {
+            if (VerticalInteriorBorderFraction(x) >= 0.45f)
+            {
+                x0 = x + 1;
+            }
+        }
+
+        int x1 = w;
+        for (int x = w - 1; x >= Math.Max(0, w - 1 - maxWBorder); x--)
+        {
+            if (VerticalInteriorBorderFraction(x) >= 0.45f)
+            {
+                x1 = x;
+            }
+        }
+
+        if ((y1 - y0) < 8 || (x1 - x0) < 8)
+        {
+            return null;
+        }
+
+        SKBitmap cleaned = ImageTensor.CreateBitmap((x1 - x0) + 8, (y1 - y0) + 6);
+        SKColor fillColor = crop.GetPixel((x0 + x1) / 2, y0);
+        using SKCanvas canvas = new(cleaned);
+        canvas.Clear(fillColor);
+        canvas.DrawBitmap(crop, new SKRect(x0, y0, x1, y1), new SKRect(4, 3, 4 + (x1 - x0), 3 + (y1 - y0)));
+        return cleaned;
+    }
 }

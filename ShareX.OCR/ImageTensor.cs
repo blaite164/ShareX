@@ -108,6 +108,24 @@ internal static class ImageTensor
         return result;
     }
 
+    public static SKBitmap CropVertical(SKBitmap source, int y1, int y2)
+    {
+        int clampedY1 = Math.Clamp(y1, 0, source.Height);
+        int clampedY2 = Math.Clamp(y2, clampedY1, source.Height);
+        int height = Math.Max(1, clampedY2 - clampedY1);
+        SKBitmap result = CreateBitmap(source.Width, height);
+        using SKCanvas canvas = new(result);
+        canvas.Clear(SKColors.White);
+        if (clampedY2 > clampedY1)
+        {
+            canvas.DrawBitmap(
+                source,
+                new SKRect(0, clampedY1, source.Width, clampedY2),
+                new SKRect(0, 0, source.Width, height));
+        }
+        return result;
+    }
+
     // Draws the area inside a quadrilateral as an upright image of the given size. The quadrilateral is a rectangle,
     // so an affine transform from its origin corner and two edges is exact. Pixels outside the image repeat the edge.
     public static SKBitmap Crop(SKImage source, SKPoint origin, SKPoint xEdge, SKPoint yEdge, int width, int height)

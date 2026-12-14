@@ -337,6 +337,8 @@ public sealed partial class PaddleOCREngine : IDisposable
     {
         RecognizedLine[] eslavDetails = _eslavRecognizer!.RecognizeCrops(crops);
         TryFlippedRotated(_eslavRecognizer, crops, isRotated, angles, eslavDetails);
+        TryExtractDominantBandFromTallCrops(_eslavRecognizer, crops, isRotated, eslavDetails);
+        TryReRecognizeWithoutBoxFrame(_eslavRecognizer, crops, isRotated, eslavDetails);
 
         RecognizedLine[] bestDetails = (RecognizedLine[])eslavDetails.Clone();
         string[] bestTexts = [.. bestDetails.Select(d => d.Text)];
@@ -557,7 +559,7 @@ public sealed partial class PaddleOCREngine : IDisposable
             if (greekHints.Count > 0 && GetOptionalRecognizer(_greekModelFolder, ref _greekRecognizer) is { } greekRecognizer)
             {
                 RunScriptPackOnIndices("greek", greekRecognizer, crops, greekHints, bestDetails, bestTexts, bestPacks,
-                    TextPostProcessor.HasGreek, s => s, null);
+                    TextPostProcessor.IsGreek, s => s, null);
             }
         }
 
@@ -595,7 +597,7 @@ public sealed partial class PaddleOCREngine : IDisposable
                 string packName,
                 string? folder,
                 ref TextRecognizer? field,
-                Func<string, bool> hasNativeScript,
+                Func<char, bool> isNativeChar,
                 Func<string, string> normalize)
             {
                 if (folder == null)
@@ -612,15 +614,15 @@ public sealed partial class PaddleOCREngine : IDisposable
                 if (GetOptionalRecognizer(folder, ref field) is { } recognizer)
                 {
                     RunScriptPackOnIndices(packName, recognizer, crops, pending, bestDetails, bestTexts, bestPacks,
-                        hasNativeScript, normalize, matchedNative);
+                        isNativeChar, normalize, matchedNative);
                 }
             }
 
-            TryScriptPack("arabic", _arabicModelFolder, ref _arabicRecognizer, TextPostProcessor.HasArabic, TextPostProcessor.ReverseVisualRtlToLogical);
-            TryScriptPack("korean", _koreanModelFolder, ref _koreanRecognizer, TextPostProcessor.HasKorean, s => s.Normalize(NormalizationForm.FormC));
-            TryScriptPack("devanagari", _devanagariModelFolder, ref _devanagariRecognizer, TextPostProcessor.HasDevanagari, s => s);
-            TryScriptPack("thai", _thaiModelFolder, ref _thaiRecognizer, TextPostProcessor.HasThai, s => s);
-            TryScriptPack("greek", _greekModelFolder, ref _greekRecognizer, TextPostProcessor.HasGreek, s => s);
+            TryScriptPack("arabic", _arabicModelFolder, ref _arabicRecognizer, TextPostProcessor.IsArabic, TextPostProcessor.ReverseVisualRtlToLogical);
+            TryScriptPack("korean", _koreanModelFolder, ref _koreanRecognizer, TextPostProcessor.IsKorean, s => s.Normalize(NormalizationForm.FormC));
+            TryScriptPack("devanagari", _devanagariModelFolder, ref _devanagariRecognizer, TextPostProcessor.IsDevanagari, s => s);
+            TryScriptPack("thai", _thaiModelFolder, ref _thaiRecognizer, TextPostProcessor.IsThai, s => s);
+            TryScriptPack("greek", _greekModelFolder, ref _greekRecognizer, TextPostProcessor.IsGreek, s => s);
         }
 
         // Pass 6: Homoglyph repair and adaptive icon/noise filtering.
@@ -650,7 +652,8 @@ public sealed partial class PaddleOCREngine : IDisposable
 
             int cropH = crops[i].Height;
             if (IsLikelySmallSquareIcon(boxes[i], crops[i], text, eslavDetails[i].Text, score, angles[i], hasReliableBox, medianReliableHeight, pageHasMultiCharGreek) ||
-                IsVisualRowIcon(boxes, crops, bestTexts, bestDetails, i, hasReliableBox, medianReliableHeight))
+                IsVisualRowIcon(boxes, crops, bestTexts, bestDetails, i, hasReliableBox, medianReliableHeight) ||
+                IsRepeatingGeometricNoise(text, score, isRotated[i], hasReliableBox))
             {
                 continue;
             }
@@ -668,6 +671,231 @@ public sealed partial class PaddleOCREngine : IDisposable
         return new OCRResult(regions);
     }
 
+    private static void TryExtractDominantBandFromTallCrops(
+        TextRecognizer recognizer,
+        SKBitmap[] crops,
+        bool[] isRotated,
+        RecognizedLine[] details)
+    {
+        List<(int CropIndex, SKBitmap BandCrop)> bandCandidates = [];
+
+        try
+        {
+            for (int i = 0; i < crops.Length; i++)
+            {
+                SKBitmap crop = crops[i];
+                if (crop.Height < 56 || crop.Width < 24 || details[i].Score >= 0.85f)
+                {
+                    continue;
+                }
+
+                List<(int StartY, int EndY)> bands = FindHorizontalEdgeBands(crop);
+                foreach ((int sy, int ey) in bands)
+                {
+                    if ((ey - sy) >= crop.Height - 6)
+                    {
+                        continue;
+                    }
+
+                    SKBitmap sub = ImageTensor.CropVertical(crop, sy, ey);
+                    bandCandidates.Add((i, sub));
+                    if (isRotated[i])
+                    {
+                        bandCandidates.Add((i, ImageTensor.Rotate180(sub)));
+                    }
+                }
+            }
+
+            if (bandCandidates.Count == 0)
+            {
+                return;
+            }
+
+            SKBitmap[] candBitmaps = [.. bandCandidates.Select(static c => c.BandCrop)];
+            RecognizedLine[] candDetails = recognizer.RecognizeCrops(candBitmaps);
+
+            Dictionary<int, int> bestByCrop = [];
+            for (int k = 0; k < bandCandidates.Count; k++)
+            {
+                int idx = bandCandidates[k].CropIndex;
+                RecognizedLine cand = candDetails[k];
+                string trimmed = cand.Text.Trim();
+                if (trimmed.Length < 3 || IsRepeatingGeometricNoise(trimmed, cand.Score, isRotated[idx], hasReliableText: true))
+                {
+                    continue;
+                }
+
+                float origScore = details[idx].Score;
+                if (cand.Score < Math.Max(0.65f, origScore + 0.12f))
+                {
+                    continue;
+                }
+
+                if (!bestByCrop.TryGetValue(idx, out int bestK) || cand.Score > candDetails[bestK].Score)
+                {
+                    bestByCrop[idx] = k;
+                }
+            }
+
+            foreach ((int idx, int bestK) in bestByCrop)
+            {
+                crops[idx].Dispose();
+                crops[idx] = bandCandidates[bestK].BandCrop;
+                bandCandidates[bestK] = (idx, null!);
+                details[idx] = candDetails[bestK];
+            }
+        }
+        finally
+        {
+            foreach ((_, SKBitmap? b) in bandCandidates)
+            {
+                b?.Dispose();
+            }
+        }
+    }
+
+    private static List<(int StartY, int EndY)> FindHorizontalEdgeBands(SKBitmap crop)
+    {
+        int w = crop.Width;
+        int h = crop.Height;
+        ReadOnlySpan<byte> pixels = crop.GetPixelSpan();
+        int rowBytes = crop.RowBytes;
+        float[] rowEnergy = new float[h];
+        float maxEnergy = 0f;
+
+        for (int y = 0; y < h; y++)
+        {
+            int rowOff = y * rowBytes;
+            float sumDiff = 0f;
+            float prevLum = (0.114f * pixels[rowOff]) + (0.587f * pixels[rowOff + 1]) + (0.299f * pixels[rowOff + 2]);
+            for (int x = 1; x < w; x++)
+            {
+                int p = rowOff + (x * 4);
+                float lum = (0.114f * pixels[p]) + (0.587f * pixels[p + 1]) + (0.299f * pixels[p + 2]);
+                sumDiff += MathF.Abs(lum - prevLum);
+                prevLum = lum;
+            }
+
+            float avg = sumDiff / Math.Max(1, w - 1);
+            rowEnergy[y] = avg;
+            if (avg > maxEnergy)
+            {
+                maxEnergy = avg;
+            }
+        }
+
+        if (maxEnergy < 8f)
+        {
+            return [];
+        }
+
+        float thresh = Math.Max(3.5f, maxEnergy * 0.24f);
+        List<(int StartY, int EndY)> raw = [];
+        int start = -1;
+        int gap = 0;
+
+        for (int y = 0; y < h; y++)
+        {
+            if (rowEnergy[y] >= thresh)
+            {
+                if (start < 0)
+                {
+                    start = y;
+                }
+                gap = 0;
+            }
+            else if (start >= 0)
+            {
+                gap++;
+                if (gap > 2)
+                {
+                    raw.Add((start, y - gap + 1));
+                    start = -1;
+                    gap = 0;
+                }
+            }
+        }
+
+        if (start >= 0)
+        {
+            raw.Add((start, h - gap));
+        }
+
+        List<(int StartY, int EndY)> bands = [];
+        foreach ((int sy, int ey) in raw)
+        {
+            if ((ey - sy) < 10)
+            {
+                continue;
+            }
+
+            int py0 = Math.Max(0, sy - 4);
+            int py1 = Math.Min(h, ey + 4);
+            bands.Add((py0, py1));
+        }
+
+        return bands;
+    }
+
+    private static void TryReRecognizeWithoutBoxFrame(
+        TextRecognizer recognizer,
+        SKBitmap[] crops,
+        bool[] isRotated,
+        RecognizedLine[] details)
+    {
+        List<int> candidates = [];
+        List<SKBitmap> cleanedCrops = [];
+
+        try
+        {
+            for (int i = 0; i < crops.Length; i++)
+            {
+                if (isRotated[i] || details[i].Score >= 0.86f)
+                {
+                    continue;
+                }
+
+                if (TextPostProcessor.TryCleanEnclosingFrame(crops[i]) is { } cleaned)
+                {
+                    candidates.Add(i);
+                    cleanedCrops.Add(cleaned);
+                }
+            }
+
+            if (candidates.Count == 0)
+            {
+                return;
+            }
+
+            RecognizedLine[] rescanned = recognizer.RecognizeCrops(cleanedCrops);
+            for (int k = 0; k < candidates.Count; k++)
+            {
+                int idx = candidates[k];
+                RecognizedLine orig = details[idx];
+                RecognizedLine cand = rescanned[k];
+                if (cand.Text.Length == 0 || cand.Text.Trim().Length + 2 < orig.Text.Trim().Length)
+                {
+                    continue;
+                }
+
+                if (cand.Score >= orig.Score + 0.04f)
+                {
+                    crops[idx].Dispose();
+                    crops[idx] = cleanedCrops[k];
+                    cleanedCrops[k] = null!;
+                    details[idx] = cand;
+                }
+            }
+        }
+        finally
+        {
+            foreach (SKBitmap? c in cleanedCrops)
+            {
+                c?.Dispose();
+            }
+        }
+    }
+
     private static void RunScriptPackOnIndices(
         string packName,
         TextRecognizer recognizer,
@@ -676,7 +904,7 @@ public sealed partial class PaddleOCREngine : IDisposable
         RecognizedLine[] bestDetails,
         string[] bestTexts,
         string[] bestPacks,
-        Func<string, bool> hasNativeScript,
+        Func<char, bool> isNativeChar,
         Func<string, string> normalize,
         bool[]? matchedNative)
     {
@@ -687,13 +915,36 @@ public sealed partial class PaddleOCREngine : IDisposable
         {
             int idx = indices[k];
             RecognizedLine cand = packDetails[k];
-            if (cand.Text.Length == 0 || !hasNativeScript(cand.Text))
+            if (cand.Text.Length == 0)
+            {
+                continue;
+            }
+
+            int nativeCount = 0;
+            int totalNonSpace = 0;
+            foreach (char ch in cand.Text)
+            {
+                if (!char.IsWhiteSpace(ch))
+                {
+                    totalNonSpace++;
+                    if (isNativeChar(ch))
+                    {
+                        nativeCount++;
+                    }
+                }
+            }
+
+            if (nativeCount == 0)
             {
                 continue;
             }
 
             string curTxt = bestTexts[idx];
             float curScore = bestDetails[idx].Score;
+            if (curTxt.Length >= 5 && curScore >= 0.70f && (nativeCount < 2 || (nativeCount * 5) < (totalNonSpace * 2)))
+            {
+                continue;
+            }
 
             if (cand.Score >= 0.65f &&
                 (curTxt.Length == 0 || cand.Score > curScore + 0.02f || (curScore < 0.85f && cand.Score >= curScore - 0.05f) || cand.Text.Length > curTxt.Length + 2))

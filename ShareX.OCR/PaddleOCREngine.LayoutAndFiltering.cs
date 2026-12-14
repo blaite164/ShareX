@@ -274,6 +274,49 @@ public sealed partial class PaddleOCREngine
             or 'Г' or 'Е' or 'Ж' or 'З' or 'И' or 'Й' or 'К' or 'Л' or 'М' or 'Н' or 'П' or 'С' or 'Т' or 'У' or 'Х' or 'Ц' or 'Ч' or 'Ш' or 'Щ' or 'Э' or 'І' or 'Ї' or 'Є' or 'Ґ'
             or 'г' or 'е' or 'ж' or 'з' or 'и' or 'й' or 'к' or 'л' or 'м' or 'н' or 'п' or 'с' or 'т' or 'у' or 'х' or 'ц' or 'ч' or 'ш' or 'щ' or 'э' or 'і' or 'ї' or 'є' or 'ґ';
 
+    // Filters periodic geometric patterns misread as low-diversity loop characters (e.g. notebook wire spirals read as "CCCCCCCCCCC" / "ecceceecee" / "JJJJJJJJJJ").
+    internal static bool IsRepeatingGeometricNoise(
+        string text,
+        float score,
+        bool isRotated,
+        bool hasReliableText)
+    {
+        if (!hasReliableText || !isRotated)
+        {
+            return false;
+        }
+
+        string compact = TextPostProcessor.WhitespaceRegex().Replace(text, string.Empty);
+        if (compact.Length < 4 || compact.Any(char.IsDigit))
+        {
+            return false;
+        }
+
+        Dictionary<char, int> counts = [];
+        int loopChars = 0;
+        foreach (char ch in compact)
+        {
+            counts[ch] = counts.TryGetValue(ch, out int n) ? n + 1 : 1;
+            if (ch is 'c' or 'C' or 'e' or 'o' or 'O' or 'u' or 'U' or 'с' or 'С' or 'е' or 'о' or 'О' or 'و' or 'q' or 'n')
+            {
+                loopChars++;
+            }
+        }
+
+        if (counts.Count <= 2 && compact.Length >= 5 && score < 0.94f)
+        {
+            return true;
+        }
+
+        if (score >= 0.85f)
+        {
+            return false;
+        }
+
+        int topTwo = counts.Values.OrderByDescending(static v => v).Take(2).Sum();
+        return (loopChars * 4 >= compact.Length * 3) && (topTwo * 4 >= compact.Length * 3);
+    }
+
     private static List<DetectedTextBox> SplitMergedColumnBoxes(SKImage paddedImage, List<DetectedTextBox> detected)
     {
         if (detected.Count == 0 || paddedImage.Width <= 0 || paddedImage.Height <= 0)

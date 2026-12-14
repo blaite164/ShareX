@@ -29,6 +29,7 @@ using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Markup.Xaml;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 using ShareX.AvaloniaUI.Theming;
 using ShareX.OCR;
 using ShareX.Tools.Controls;
@@ -162,7 +163,7 @@ public partial class OCRWindow : Window
     // The normal size and position are kept while the window moves, so a maximized window restores to them next time.
     private void SaveNormalWindowBounds()
     {
-        if (!_windowPlacementApplied || WindowState != Avalonia.Controls.WindowState.Normal || Bounds.Width <= 0 || Bounds.Height <= 0)
+        if (!_windowPlacementApplied || !IsVisible || WindowState != Avalonia.Controls.WindowState.Normal || Bounds.Width <= 0 || Bounds.Height <= 0)
         {
             return;
         }
@@ -181,16 +182,22 @@ public partial class OCRWindow : Window
     private async Task<byte[]?> SelectRegionAsync()
     {
         WindowState previousState = WindowState;
+        double previousOpacity = Opacity;
 
         try
         {
-            WindowState = WindowState.Minimized;
-            await Task.Delay(250);
+            // Hide completely instead of minimizing so Windows DWM does not keep a shrinking animation frame during capture.
+            Opacity = 0;
+            Hide();
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Render);
+            await Task.Delay(120);
             return await _selectRegion();
         }
         finally
         {
-            WindowState = previousState;
+            Opacity = previousOpacity;
+            Show();
+            WindowState = previousState == WindowState.Minimized ? WindowState.Normal : previousState;
             Activate();
         }
     }
