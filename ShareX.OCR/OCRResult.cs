@@ -41,7 +41,7 @@ public sealed record OCRTextLine(string Text, SKRect Bounds, float Height, bool 
 
 public sealed class OCRResult
 {
-    // Two regions are on the same line when they share at least this much of the shorter one's height.
+    // Two regions are on the same line (or vertical column) when they share at least this much of the shorter one's span.
     private const float SameLineOverlap = 0.5f;
 
     // Line spacing assumed inside a paragraph, as a share of the text height, when there are too few lines to measure it.
@@ -67,7 +67,7 @@ public sealed class OCRResult
     {
         if (singleLine)
         {
-            return string.Join(" ", Lines.Select(line => line.Text));
+            return JoinSegments(Lines.Select(line => line.Text));
         }
 
         StringBuilder text = new();
@@ -92,27 +92,204 @@ public sealed class OCRResult
 
     public override string ToString() => GetText();
 
-    // Joins regions that sit side by side into lines, read top to bottom and left to right.
+    // Joins regions into reading-order lines: vertical columns (tategaki, right-to-left for CJK) when the page
+    // is predominantly vertical, or horizontal rows (top-to-bottom, left-to-right) otherwise.
     private static List<OCRTextLine> GroupLines(IReadOnlyList<OCRTextRegion> regions)
     {
-        List<List<OCRTextRegion>> groups = [];
-
-        foreach (OCRTextRegion region in regions.OrderBy(region => region.Bounds.MidY))
+        if (regions.Count == 0)
         {
-            List<OCRTextRegion>? group = groups.LastOrDefault();
+            return [];
+        }
 
-            if (group != null && IsSameLine(group, region))
+        if (IsVerticalLayout(regions))
+        {
+            return GroupVerticalColumns(regions);
+        }
+
+        float medianH = Median(regions.Select(GetRegionLineHeight));
+        float rowTolerance = Math.Max(6f, medianH * 0.55f);
+
+        List<List<OCRTextRegion>> groups = [];
+        List<float> rowCenters = [];
+
+        foreach (OCRTextRegion region in regions.OrderBy(r => r.Bounds.MidY).ThenBy(r => r.Bounds.Left))
+        {
+            float cy = region.Bounds.MidY;
+            bool placed = false;
+
+            for (int i = groups.Count - 1; i >= 0; i--)
             {
-                group.Add(region);
+                bool verticalMatch = MathF.Abs(cy - rowCenters[i]) <= rowTolerance || IsSameLine(groups[i], region);
+                if (verticalMatch && !HasHorizontalOverlap(groups[i], region))
+                {
+                    groups[i].Add(region);
+                    rowCenters[i] = groups[i].Average(item => item.Bounds.MidY);
+                    placed = true;
+                    break;
+                }
             }
-            else
+
+            if (!placed)
             {
                 groups.Add([region]);
+                rowCenters.Add(cy);
             }
         }
 
-        List<OCRTextLine> lines = [.. groups.Select(CreateLine)];
+        List<OCRTextLine> lines =
+        [
+            .. groups
+                .Select((group, idx) => (Line: CreateLine(group), CenterY: rowCenters[idx]))
+                .OrderBy(entry => entry.CenterY)
+                .Select(entry => entry.Line)
+        ];
         return MarkParagraphs(lines);
+    }
+
+    private static List<OCRTextLine> GroupVerticalColumns(IReadOnlyList<OCRTextRegion> regions)
+    {
+        bool rightToLeft = regions.Any(r => r.Text.Any(IsCjkOrFullwidth));
+        float medianW = Median(regions.Select(GetRegionLineHeight));
+        float colTolerance = Math.Max(6f, medianW * 0.55f);
+
+        IOrderedEnumerable<OCRTextRegion> sorted = rightToLeft
+            ? regions.OrderByDescending(r => r.Bounds.MidX).ThenBy(r => r.Bounds.Top)
+            : regions.OrderBy(r => r.Bounds.MidX).ThenBy(r => r.Bounds.Top);
+
+        List<List<OCRTextRegion>> groups = [];
+        List<float> colCenters = [];
+
+        foreach (OCRTextRegion region in sorted)
+        {
+            float cx = region.Bounds.MidX;
+            bool placed = false;
+
+            for (int i = groups.Count - 1; i >= 0; i--)
+            {
+                bool horizontalMatch = MathF.Abs(cx - colCenters[i]) <= colTolerance || IsSameColumn(groups[i], region);
+                if (horizontalMatch && !HasVerticalOverlap(groups[i], region))
+                {
+                    groups[i].Add(region);
+                    colCenters[i] = groups[i].Average(item => item.Bounds.MidX);
+                    placed = true;
+                    break;
+                }
+            }
+
+            if (!placed)
+            {
+                groups.Add([region]);
+                colCenters.Add(cx);
+            }
+        }
+
+        IEnumerable<(OCRTextLine Line, float CenterX)> projected = groups.Select((group, idx) => (Line: CreateVerticalLine(group), CenterX: colCenters[idx]));
+        List<OCRTextLine> lines =
+        [
+            .. (rightToLeft ? projected.OrderByDescending(entry => entry.CenterX) : projected.OrderBy(entry => entry.CenterX))
+                .Select(entry => entry.Line)
+        ];
+        return MarkVerticalParagraphs(lines, rightToLeft);
+    }
+
+    private static bool IsVerticalLayout(IReadOnlyList<OCRTextRegion> regions)
+    {
+        int verticalChars = 0;
+        int totalChars = 0;
+
+        foreach (OCRTextRegion region in regions)
+        {
+            int len = region.Text.Length;
+            totalChars += len;
+            if (IsVerticalRegion(region))
+            {
+                verticalChars += len;
+            }
+        }
+
+        return verticalChars > 0 && verticalChars * 2 >= totalChars;
+    }
+
+    private static bool IsVerticalRegion(OCRTextRegion region)
+    {
+        (float width, float height) = GetOrientedSize(region);
+        return height >= width * 1.5f && (region.Text.Length >= 2 || height >= width * 2.2f);
+    }
+
+    private static (float Width, float Height) GetOrientedSize(OCRTextRegion region)
+    {
+        if (region.Points.Length >= 4)
+        {
+            float width = Math.Max(SKPoint.Distance(region.Points[0], region.Points[1]), SKPoint.Distance(region.Points[3], region.Points[2]));
+            float height = Math.Max(SKPoint.Distance(region.Points[0], region.Points[3]), SKPoint.Distance(region.Points[1], region.Points[2]));
+            if (width > 0f && height > 0f)
+            {
+                return (width, height);
+            }
+        }
+
+        return (Math.Max(1f, region.Bounds.Width), Math.Max(1f, region.Bounds.Height));
+    }
+
+    private static float GetRegionLineHeight(OCRTextRegion region)
+    {
+        (float width, float height) = GetOrientedSize(region);
+        return height / width >= 1.5f ? width : height;
+    }
+
+    private static bool IsCjkOrFullwidth(char ch) =>
+        ch is (>= '\u3000' and <= '\u30FF') or (>= '\u3400' and <= '\u4DBF') or (>= '\u4E00' and <= '\u9FFF')
+            or (>= '\uAC00' and <= '\uD7AF') or (>= '\uFE30' and <= '\uFE4F') or (>= '\uFF00' and <= '\uFFEF');
+
+    private static string JoinSegments(IEnumerable<string> parts)
+    {
+        StringBuilder sb = new();
+        foreach (string part in parts)
+        {
+            if (string.IsNullOrEmpty(part))
+            {
+                continue;
+            }
+
+            if (sb.Length > 0 && !char.IsWhiteSpace(sb[^1]) && !char.IsWhiteSpace(part[0]) &&
+                !IsCjkOrFullwidth(sb[^1]) && !IsCjkOrFullwidth(part[0]))
+            {
+                sb.Append(' ');
+            }
+
+            sb.Append(part);
+        }
+        return sb.ToString();
+    }
+
+    private static bool HasHorizontalOverlap(List<OCRTextRegion> line, OCRTextRegion region)
+    {
+        foreach (OCRTextRegion item in line)
+        {
+            float overlap = Math.Min(region.Bounds.Right, item.Bounds.Right) - Math.Max(region.Bounds.Left, item.Bounds.Left);
+            float minWidth = Math.Max(1f, Math.Min(region.Bounds.Width, item.Bounds.Width));
+            if (overlap > 0.35f * minWidth)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasVerticalOverlap(List<OCRTextRegion> column, OCRTextRegion region)
+    {
+        foreach (OCRTextRegion item in column)
+        {
+            float overlap = Math.Min(region.Bounds.Bottom, item.Bounds.Bottom) - Math.Max(region.Bounds.Top, item.Bounds.Top);
+            float minHeight = Math.Max(1f, Math.Min(region.Bounds.Height, item.Bounds.Height));
+            if (overlap > 0.35f * minHeight)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static OCRTextLine CreateLine(List<OCRTextRegion> group)
@@ -127,8 +304,23 @@ public sealed class OCRResult
         }
 
         // The median keeps one tall or short box, such as a symbol, from deciding the height of the whole line.
-        float height = Median(ordered.Select(region => region.Bounds.Height));
+        float height = Median(ordered.Select(GetRegionLineHeight));
         return new OCRTextLine(text, bounds, height, false);
+    }
+
+    private static OCRTextLine CreateVerticalLine(List<OCRTextRegion> group)
+    {
+        List<OCRTextRegion> ordered = [.. group.OrderBy(region => region.Bounds.Top)];
+        string text = JoinSegments(ordered.Select(region => region.Text));
+
+        SKRect bounds = ordered[0].Bounds;
+        foreach (OCRTextRegion region in ordered)
+        {
+            bounds.Union(region.Bounds);
+        }
+
+        float charSize = Median(ordered.Select(GetRegionLineHeight));
+        return new OCRTextLine(text, bounds, charSize, false);
     }
 
     private static bool IsSameLine(List<OCRTextRegion> line, OCRTextRegion region)
@@ -138,6 +330,15 @@ public sealed class OCRResult
         float overlap = Math.Min(bottom, region.Bounds.Bottom) - Math.Max(top, region.Bounds.Top);
         float height = Math.Min(bottom - top, region.Bounds.Height);
         return height > 0 && overlap >= height * SameLineOverlap;
+    }
+
+    private static bool IsSameColumn(List<OCRTextRegion> column, OCRTextRegion region)
+    {
+        float left = column.Min(item => item.Bounds.Left);
+        float right = column.Max(item => item.Bounds.Right);
+        float overlap = Math.Min(right, region.Bounds.Right) - Math.Max(left, region.Bounds.Left);
+        float width = Math.Min(right - left, region.Bounds.Width);
+        return width > 0 && overlap >= width * SameLineOverlap;
     }
 
     // Decides where paragraphs begin. Text is set in blocks whose lines are evenly spaced, so the usual line spacing is
@@ -164,6 +365,48 @@ public sealed class OCRResult
                 (GetGap(previous, line) / height > Math.Max(lineGap * 2, lineGap + ParagraphGapMargin) ||
                 Math.Max(previous.Height, line.Height) / height >= ParagraphHeightRatio ||
                 !OverlapsHorizontally(previous, line));
+
+            result.Add(line with { StartsParagraph = startsParagraph });
+        }
+
+        return result;
+    }
+
+    private static List<OCRTextLine> MarkVerticalParagraphs(List<OCRTextLine> lines, bool rightToLeft)
+    {
+        if (lines.Count < 2)
+        {
+            return lines;
+        }
+
+        float colGap = GetVerticalColumnGap(lines, rightToLeft);
+        float typicalTop = 0f;
+        float typicalBottom = 0f;
+
+        if (lines.Count >= 3)
+        {
+            List<float> tops = [.. lines.Select(l => l.Bounds.Top).Order()];
+            List<float> bottoms = [.. lines.Select(l => l.Bounds.Bottom).Order()];
+            typicalTop = tops[(tops.Count - 1) / 4];
+            typicalBottom = bottoms[(bottoms.Count - 1) * 3 / 4];
+        }
+
+        List<OCRTextLine> result = [lines[0]];
+
+        for (int i = 1; i < lines.Count; i++)
+        {
+            OCRTextLine previous = lines[i - 1];
+            OCRTextLine line = lines[i];
+            float charSize = Math.Min(previous.Height, line.Height);
+            bool overlapsV = OverlapsVertically(previous, line);
+
+            bool startsParagraph = charSize > 0 &&
+                (GetVerticalGap(previous, line, rightToLeft) / charSize > Math.Max(colGap * 2, colGap + ParagraphGapMargin) ||
+                Math.Max(previous.Height, line.Height) / charSize >= ParagraphHeightRatio ||
+                !overlapsV ||
+                (lines.Count >= 3 && overlapsV &&
+                    ((typicalBottom - previous.Bounds.Bottom) >= charSize * 1.8f ||
+                    (EndsWithCjkParagraphPunctuation(previous.Text) && (line.Bounds.Top - typicalTop) >= charSize * 0.55f))));
 
             result.Add(line with { StartsParagraph = startsParagraph });
         }
@@ -199,14 +442,55 @@ public sealed class OCRResult
         return gaps[(gaps.Count - 1) / 4];
     }
 
+    private static float GetVerticalColumnGap(List<OCRTextLine> lines, bool rightToLeft)
+    {
+        List<float> gaps = [];
+
+        for (int i = 1; i < lines.Count; i++)
+        {
+            OCRTextLine previous = lines[i - 1];
+            OCRTextLine line = lines[i];
+            float charSize = Math.Min(previous.Height, line.Height);
+
+            if (charSize > 0 && Math.Max(previous.Height, line.Height) / charSize < ParagraphHeightRatio && OverlapsVertically(previous, line))
+            {
+                gaps.Add(Math.Max(GetVerticalGap(previous, line, rightToLeft), 0) / charSize);
+            }
+        }
+
+        if (gaps.Count < 2)
+        {
+            return DefaultLineGap;
+        }
+
+        gaps.Sort();
+        return gaps[(gaps.Count - 1) / 4];
+    }
+
     private static float GetGap(OCRTextLine upper, OCRTextLine lower)
     {
         return lower.Bounds.Top - upper.Bounds.Bottom;
     }
 
+    private static float GetVerticalGap(OCRTextLine previous, OCRTextLine next, bool rightToLeft)
+    {
+        return rightToLeft ? previous.Bounds.Left - next.Bounds.Right : next.Bounds.Left - previous.Bounds.Right;
+    }
+
     private static bool OverlapsHorizontally(OCRTextLine a, OCRTextLine b)
     {
         return Math.Min(a.Bounds.Right, b.Bounds.Right) > Math.Max(a.Bounds.Left, b.Bounds.Left);
+    }
+
+    private static bool OverlapsVertically(OCRTextLine a, OCRTextLine b)
+    {
+        return Math.Min(a.Bounds.Bottom, b.Bounds.Bottom) > Math.Max(a.Bounds.Top, b.Bounds.Top);
+    }
+
+    private static bool EndsWithCjkParagraphPunctuation(string text)
+    {
+        ReadOnlySpan<char> trimmed = text.AsSpan().TrimEnd();
+        return trimmed.Length > 0 && trimmed[^1] is '。' or '！' or '？' or '」' or '』' or '）' or '…' or '.' or '!' or '?';
     }
 
     private static float Median(IEnumerable<float> values)

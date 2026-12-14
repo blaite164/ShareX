@@ -52,6 +52,62 @@ internal static class ImageTensor
         return result;
     }
 
+    public static SKBitmap Resize(SKBitmap source, int width, int height)
+    {
+        using SKImage image = SKImage.FromBitmap(source);
+        return Resize(image, width, height);
+    }
+
+    public static SKBitmap PadEdge(SKBitmap source, int pad)
+    {
+        if (pad <= 0)
+        {
+            return ToOpaqueBgra(source);
+        }
+
+        int width = source.Width + (pad * 2);
+        int height = source.Height + (pad * 2);
+        SKBitmap result = CreateBitmap(width, height);
+        using SKImage image = SKImage.FromBitmap(source);
+        using SKShader shader = image.ToShader(
+            SKShaderTileMode.Clamp,
+            SKShaderTileMode.Clamp,
+            new SKSamplingOptions(SKFilterMode.Nearest),
+            SKMatrix.CreateTranslation(pad, pad));
+        using SKPaint paint = new() { Shader = shader };
+        using SKCanvas canvas = new(result);
+        canvas.DrawRect(SKRect.Create(width, height), paint);
+        return result;
+    }
+
+    public static SKBitmap Rotate180(SKBitmap source)
+    {
+        SKBitmap result = CreateBitmap(source.Width, source.Height);
+        using SKCanvas canvas = new(result);
+        canvas.Translate(source.Width, source.Height);
+        canvas.RotateDegrees(180);
+        canvas.DrawBitmap(source, 0, 0);
+        return result;
+    }
+
+    public static SKBitmap CropHorizontal(SKBitmap source, int x1, int x2)
+    {
+        int clampedX1 = Math.Clamp(x1, 0, source.Width);
+        int clampedX2 = Math.Clamp(x2, clampedX1, source.Width);
+        int width = Math.Max(1, clampedX2 - clampedX1);
+        SKBitmap result = CreateBitmap(width, source.Height);
+        using SKCanvas canvas = new(result);
+        canvas.Clear(SKColors.White);
+        if (clampedX2 > clampedX1)
+        {
+            canvas.DrawBitmap(
+                source,
+                new SKRect(clampedX1, 0, clampedX2, source.Height),
+                new SKRect(0, 0, width, source.Height));
+        }
+        return result;
+    }
+
     // Draws the area inside a quadrilateral as an upright image of the given size. The quadrilateral is a rectangle,
     // so an affine transform from its origin corner and two edges is exact. Pixels outside the image repeat the edge.
     public static SKBitmap Crop(SKImage source, SKPoint origin, SKPoint xEdge, SKPoint yEdge, int width, int height)

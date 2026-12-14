@@ -5,7 +5,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Description>Offline OCR using PaddleOCR PP-OCRv6 ONNX models</Description>
+    <Description>Offline multilingual OCR using PaddleOCR ONNX models</Description>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" />
@@ -13,6 +13,6 @@
   </ItemGroup>
   <ItemGroup>
     <!-- The models are copied next to the application, where PaddleOCREngine.DefaultModelsFolder looks for them. -->
-    <None Include="Models\**\*.onnx;Models\**\*.yml" CopyToOutputDirectory="PreserveNewest" Link="Models\%(RecursiveDir)%(Filename)%(Extension)" />
+    <None Include="Models\**\*.onnx;Models\**\*.yml;Models\**\*.txt" CopyToOutputDirectory="PreserveNewest" Link="Models\%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

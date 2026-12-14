@@ -51,13 +51,26 @@ internal sealed class TextDetector : IDisposable
 
     public TextDetector(string modelFolder, SessionOptions sessionOptions)
     {
-        ModelConfig config = ModelConfig.Load(Path.Combine(modelFolder, "inference.yml"));
-        _mean = config.GetFloats("mean", [0.485f, 0.456f, 0.406f]);
-        _std = config.GetFloats("std", [0.229f, 0.224f, 0.225f]);
-        _threshold = config.GetFloat("thresh", 0.3f);
-        _boxThreshold = config.GetFloat("box_thresh", 0.6f);
-        _unclipRatio = config.GetFloat("unclip_ratio", 1.5f);
-        _maxCandidates = config.GetInt("max_candidates", 1000);
+        string configPath = Path.Combine(modelFolder, "inference.yml");
+        if (File.Exists(configPath))
+        {
+            ModelConfig config = ModelConfig.Load(configPath);
+            _mean = config.GetFloats("mean", [0.485f, 0.456f, 0.406f]);
+            _std = config.GetFloats("std", [0.229f, 0.224f, 0.225f]);
+            _threshold = config.GetFloat("thresh", 0.3f);
+            _boxThreshold = config.GetFloat("box_thresh", 0.6f);
+            _unclipRatio = config.GetFloat("unclip_ratio", 1.5f);
+            _maxCandidates = config.GetInt("max_candidates", 1000);
+        }
+        else
+        {
+            _mean = [0.485f, 0.456f, 0.406f];
+            _std = [0.229f, 0.224f, 0.225f];
+            _threshold = 0.3f;
+            _boxThreshold = 0.5f;
+            _unclipRatio = 1.5f;
+            _maxCandidates = 1000;
+        }
 
         _session = new InferenceSession(GetModelPath(modelFolder), sessionOptions);
         _inputName = _session.InputMetadata.Keys.First();
