@@ -24,6 +24,7 @@
 #endregion License Information (GPL v3)
 
 using Newtonsoft.Json.Serialization;
+using System;
 using System.Reflection;
 
 namespace ShareX.HelpersLib
@@ -49,8 +50,10 @@ namespace ShareX.HelpersLib
                 {
                     value = encryptedTag + DPAPI.Encrypt(value);
                 }
-                catch
+                catch (Exception e)
                 {
+                    DebugHelper.WriteException(e, $"DPAPI encryption failed for property {targetProperty.Name}.");
+                    throw;
                 }
             }
 

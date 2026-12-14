@@ -3265,11 +3265,6 @@ namespace ShareX.Localization {
                 return ResourceManager.GetString("TaskSettingsWindow_ProcessOCRSilently", resourceCulture);
             }
         }
-        public static string TaskSettingsWindow_CloseOCRWindowAfterOpeningServiceLink {
-            get {
-                return ResourceManager.GetString("TaskSettingsWindow_CloseOCRWindowAfterOpeningServiceLink", resourceCulture);
-            }
-        }
         public static string TaskSettingsWindow_CaptureOrClipboardUpload {
             get {
                 return ResourceManager.GetString("TaskSettingsWindow_CaptureOrClipboardUpload", resourceCulture);

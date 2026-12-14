@@ -1627,35 +1627,23 @@
   <data name="NetworkMonitorWindow_Target" xml:space="preserve">
     <value>目標</value>
   </data>
-  <data name="OCROptions_Bing" xml:space="preserve">
-    <value>Bing</value>
+  <data name="OCRWindow_AI_provider" xml:space="preserve">
+    <value>AI 提供者</value>
   </data>
-  <data name="OCROptions_DeepL" xml:space="preserve">
-    <value>DeepL</value>
+  <data name="OCRWindow_AI_unexpected_format" xml:space="preserve">
+    <value>AI 提供者傳回了未預期的翻譯格式。</value>
   </data>
-  <data name="OCROptions_DuckDuckGo" xml:space="preserve">
-    <value>DuckDuckGo</value>
+  <data name="OCRWindow_API_key" xml:space="preserve">
+    <value>API 金鑰</value>
   </data>
-  <data name="OCROptions_Google_Images" xml:space="preserve">
-    <value>Google 圖片</value>
+  <data name="OCRWindow_API_key_missing" xml:space="preserve">
+    <value>尚未設定 API 金鑰。請開啟翻譯設定以新增您的金鑰。</value>
   </data>
-  <data name="OCROptions_Google_Search" xml:space="preserve">
-    <value>Google 搜尋</value>
-  </data>
-  <data name="OCROptions_Google_Translate" xml:space="preserve">
-    <value>Google 翻译</value>
-  </data>
-  <data name="OCRViewModel_New_service_name" xml:space="preserve">
-    <value>名稱</value>
+  <data name="OCRWindow_API_key_placeholder" xml:space="preserve">
+    <value>輸入您的 API 金鑰</value>
   </data>
   <data name="OCRWindow_Close" xml:space="preserve">
     <value>關閉</value>
-  </data>
-  <data name="OCRWindow_Close_after_opening" xml:space="preserve">
-    <value>開啟后關闭</value>
-  </data>
-  <data name="OCRWindow_Close_previous_window" xml:space="preserve">
-    <value>啟動新 OCR 時關閉上一個視窗</value>
   </data>
   <data name="OCRWindow_Copied_to_clipboard" xml:space="preserve">
     <value>已複製到剪貼簿</value>
@@ -1666,32 +1654,41 @@
   <data name="OCRWindow_Copy_recognized_text_automatically" xml:space="preserve">
     <value>自動複製辨識的文字</value>
   </data>
-  <data name="OCRWindow_Edit_services" xml:space="preserve">
-    <value>编辑服務</value>
+  <data name="OCRWindow_Gemini_Auto_model" xml:space="preserve">
+    <value>自動（建議）</value>
   </data>
-  <data name="OCRWindow_Name" xml:space="preserve">
-    <value>名稱</value>
+  <data name="OCRWindow_Hide_API_key" xml:space="preserve">
+    <value>隱藏 API 金鑰</value>
   </data>
-  <data name="OCRWindow_New" xml:space="preserve">
-    <value>新增</value>
+  <data name="OCRWindow_Invalid_custom_API_URL" xml:space="preserve">
+    <value>自訂 API URL 必須使用 HTTPS（僅限 localhost 可用 HTTP）。</value>
+  </data>
+  <data name="OCRWindow_Model" xml:space="preserve">
+    <value>模型</value>
+  </data>
+  <data name="OCRWindow_No_image_loaded" xml:space="preserve">
+    <value>尚未載入任何圖片。</value>
   </data>
   <data name="OCRWindow_No_text_found" xml:space="preserve">
     <value>找不到文字</value>
   </data>
-  <data name="OCRWindow_Open_service" xml:space="preserve">
-    <value>開啟服務...</value>
+  <data name="OCRWindow_Overlay_translation_on_image" xml:space="preserve">
+    <value>在圖片上疊加翻譯</value>
   </data>
-  <data name="OCRWindow_Remove" xml:space="preserve">
-    <value>移除</value>
+  <data name="OCRWindow_Provider_empty_response" xml:space="preserve">
+    <value>{0} 傳回了空白回應。</value>
   </data>
-  <data name="OCRWindow_Reset" xml:space="preserve">
-    <value>重設</value>
+  <data name="OCRWindow_Provider_unexpected_response" xml:space="preserve">
+    <value>來自 {0} 的未預期回應。</value>
+  </data>
+  <data name="OCRWindow_Refresh_models" xml:space="preserve">
+    <value>重新整理模型</value>
   </data>
   <data name="OCRWindow_Result" xml:space="preserve">
     <value>結果</value>
   </data>
-  <data name="OCRWindow_Select_a_service" xml:space="preserve">
-    <value>選擇服務</value>
+  <data name="OCRWindow_Search_image_with_Google_Lens" xml:space="preserve">
+    <value>使用 Google 智慧鏡頭搜尋圖片</value>
   </data>
   <data name="OCRWindow_Select_image" xml:space="preserve">
     <value>選擇影像...</value>
@@ -1708,14 +1705,23 @@
   <data name="OCRWindow_ShareX_Optical_character_recognition" xml:space="preserve">
     <value>ShareX - 光學字元辨識</value>
   </data>
+  <data name="OCRWindow_Show_API_key" xml:space="preserve">
+    <value>顯示 API 金鑰</value>
+  </data>
   <data name="OCRWindow_Single_line" xml:space="preserve">
     <value>單行</value>
   </data>
-  <data name="OCRWindow_URL" xml:space="preserve">
-    <value>網址</value>
+  <data name="OCRWindow_Target_language" xml:space="preserve">
+    <value>翻譯語言</value>
   </data>
-  <data name="OCRWindow_Use_0_where_the_recognized_text_belongs" xml:space="preserve">
-    <value>在辨識文字應出現的位置使用 {0}</value>
+  <data name="OCRWindow_Translate_to_0" xml:space="preserve">
+    <value>翻譯為 {0}</value>
+  </data>
+  <data name="OCRWindow_Translation_provider" xml:space="preserve">
+    <value>提供商</value>
+  </data>
+  <data name="OCRWindow_Translation_settings" xml:space="preserve">
+    <value>翻譯設定</value>
   </data>
   <data name="OpenRouterProvider_API_error" xml:space="preserve">
     <value>OpenRouter API 返回錯誤：{0}</value>

@@ -1,4 +1,4 @@
-﻿#region License Information (GPL v3)
+#region License Information (GPL v3)
 
 /*
     ShareX - A program that allows you to take screenshots and share any file type
@@ -57,40 +57,45 @@ namespace ShareX.Tools
 
         private async Task<string> AnalyzeImageInternal(string base64Image, string prompt, string reasoningEffort, string verbosity)
         {
-            using (HttpClient client = new HttpClient())
+            HttpClient client = HttpClientFactory.Create();
+
+            var payload = new
             {
-                var payload = new
+                contents = new[]
                 {
-                    contents = new[]
+                    new
                     {
-                        new
+                        parts = new object[]
                         {
-                            parts = new object[]
-                            {
-                                new { text = prompt },
-                                new { inline_data = new { mime_type = "image/png", data = base64Image } }
-                            }
+                            new { text = prompt },
+                            new { inline_data = new { mime_type = "image/png", data = base64Image } }
                         }
                     }
-                };
-
-                string jsonPayload = JsonConvert.SerializeObject(payload);
-                StringContent content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
-
-                string url = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={apiKey}";
-
-                HttpResponseMessage response = await client.PostAsync(url, content);
-                string responseString = await response.Content.ReadAsStringAsync();
-
-                if (response.IsSuccessStatusCode)
-                {
-                    dynamic responseObject = JsonConvert.DeserializeObject(responseString);
-                    return responseObject.candidates[0].content.parts[0].text;
                 }
-                else
-                {
-                    throw new Exception(string.Format(Localization.Strings.GeminiProvider_API_error, responseString));
-                }
+            };
+
+            string jsonPayload = JsonConvert.SerializeObject(payload);
+            StringContent content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
+
+            string url = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(model)}:generateContent";
+
+            using HttpRequestMessage request = new(HttpMethod.Post, url)
+            {
+                Content = content
+            };
+            request.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
+
+            using HttpResponseMessage response = await client.SendAsync(request);
+            string responseString = await response.Content.ReadAsStringAsync();
+
+            if (response.IsSuccessStatusCode)
+            {
+                dynamic responseObject = JsonConvert.DeserializeObject(responseString);
+                return responseObject.candidates[0].content.parts[0].text;
+            }
+            else
+            {
+                throw new Exception(string.Format(Localization.Strings.GeminiProvider_API_error, OCRTranslationService.RedactSecrets(responseString, apiKey)));
             }
         }
     }

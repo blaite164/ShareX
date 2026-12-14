@@ -2528,9 +2528,6 @@
   <data name="TaskSettingsWindow_Close" xml:space="preserve">
     <value>बंद करें</value>
   </data>
-  <data name="TaskSettingsWindow_CloseOCRWindowAfterOpeningServiceLink" xml:space="preserve">
-    <value>सेवा लिंक खोलने के बाद OCR विंडो बंद करें</value>
-  </data>
   <data name="TaskSettingsWindow_ClosePreviousOCRWindow" xml:space="preserve">
     <value>नया OCR शुरू करते समय पिछली OCR विंडो बंद करें</value>
   </data>

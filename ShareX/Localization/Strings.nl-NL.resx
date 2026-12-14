@@ -2528,9 +2528,6 @@ Do you want to abort the active scherm opname?</value>
   <data name="TaskSettingsWindow_Close" xml:space="preserve">
     <value>Sluiten</value>
   </data>
-  <data name="TaskSettingsWindow_CloseOCRWindowAfterOpeningServiceLink" xml:space="preserve">
-    <value>OCR-venster sluiten na openen van servicelink</value>
-  </data>
   <data name="TaskSettingsWindow_ClosePreviousOCRWindow" xml:space="preserve">
     <value>Vorig OCR-venster sluiten bij het starten van een nieuwe OCR</value>
   </data>

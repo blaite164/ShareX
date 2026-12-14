@@ -2528,9 +2528,6 @@ Bạn có muốn hủy phiên quay màn hình đang hoạt động không?</valu
   <data name="TaskSettingsWindow_Close" xml:space="preserve">
     <value>Đóng</value>
   </data>
-  <data name="TaskSettingsWindow_CloseOCRWindowAfterOpeningServiceLink" xml:space="preserve">
-    <value>Đóng cửa sổ OCR sau khi mở liên kết dịch vụ</value>
-  </data>
   <data name="TaskSettingsWindow_ClosePreviousOCRWindow" xml:space="preserve">
     <value>Đóng cửa sổ OCR trước đó khi bắt đầu OCR mới</value>
   </data>

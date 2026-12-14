@@ -56,11 +56,12 @@ public partial class OCRWindow : Window
         OCROptions options,
         OCRRecognitionHandler recognize,
         OCRRegionCaptureHandler selectRegion,
-        Action<OCROptions>? optionsChanged = null)
+        Action<OCROptions>? optionsChanged = null,
+        AIOptions? aiOptions = null)
     {
         _selectRegion = selectRegion;
         _options = options;
-        _viewModel = new OCRViewModel(imageData, options, recognize, optionsChanged);
+        _viewModel = new OCRViewModel(imageData, options, recognize, optionsChanged, aiOptions);
         DataContext = _viewModel;
         InitializeComponent();
         RequestedThemeVariant = ThemeManager.GetCurrentTheme();
@@ -68,11 +69,11 @@ public partial class OCRWindow : Window
         _viewModel.SelectRegionRequested = SelectRegionAsync;
         _viewModel.SelectImageRequested = SelectImageAsync;
         _viewModel.CopyTextRequested = CopyTextAsync;
-        _viewModel.CloseRequested = Close;
 
         if (this.FindControl<OCRPreview>("ImagePreview") is { } preview)
         {
             preview.RegionClicked += async (_, region) => await CopyTextAsync(region.Text);
+            preview.OverlayClicked += async (_, overlay) => await CopyTextAsync(overlay.TranslatedText);
         }
 
         ApplySavedWindowState();
@@ -100,10 +101,10 @@ public partial class OCRWindow : Window
 
         e.Handled = true;
 
-        // Escape backs out of the service editor before it closes the window.
-        if (_viewModel.IsEditingServices)
+        // Escape backs out of an open modal editor before it closes the window.
+        if (_viewModel.IsEditingTranslation)
         {
-            _viewModel.CloseServiceEditorCommand.Execute(null);
+            _viewModel.CloseTranslationEditorCommand.Execute(null);
         }
         else
         {

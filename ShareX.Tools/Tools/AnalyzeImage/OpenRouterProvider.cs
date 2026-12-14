@@ -1,4 +1,4 @@
-﻿#region License Information (GPL v3)
+#region License Information (GPL v3)
 
 /*
     ShareX - A program that allows you to take screenshots and share any file type
@@ -58,45 +58,48 @@ namespace ShareX.Tools
 
         private async Task<string> AnalyzeImageInternal(string base64Image, string prompt, string reasoningEffort, string verbosity)
         {
-            using (HttpClient client = new HttpClient())
+            HttpClient client = HttpClientFactory.Create();
+
+            var payload = new
             {
-                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-
-                var payload = new
+                model = this.model,
+                messages = new[]
                 {
-                    model = this.model,
-                    messages = new[]
+                    new
                     {
-                        new
+                        role = "user",
+                        content = new object[]
                         {
-                            role = "user",
-                            content = new object[]
-                            {
-                                new { type = "text", text = prompt },
-                                new { type = "image_url", image_url = new { url = $"data:image/png;base64,{base64Image}" } }
-                            }
+                            new { type = "text", text = prompt },
+                            new { type = "image_url", image_url = new { url = $"data:image/png;base64,{base64Image}" } }
                         }
-                    },
-                    max_tokens = 1024
-                };
+                    }
+                },
+                max_tokens = 1024
+            };
 
-                string jsonPayload = JsonConvert.SerializeObject(payload);
-                StringContent content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
+            string jsonPayload = JsonConvert.SerializeObject(payload);
+            StringContent content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
 
-                const string url = "https://openrouter.ai/api/v1/chat/completions";
+            const string url = "https://openrouter.ai/api/v1/chat/completions";
 
-                HttpResponseMessage response = await client.PostAsync(url, content);
-                string responseString = await response.Content.ReadAsStringAsync();
+            using HttpRequestMessage request = new(HttpMethod.Post, url)
+            {
+                Content = content
+            };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
 
-                if (response.IsSuccessStatusCode)
-                {
-                    dynamic responseObject = JsonConvert.DeserializeObject(responseString);
-                    return responseObject.choices[0].message.content;
-                }
-                else
-                {
-                    throw new Exception(string.Format(Localization.Strings.OpenRouterProvider_API_error, responseString));
-                }
+            using HttpResponseMessage response = await client.SendAsync(request);
+            string responseString = await response.Content.ReadAsStringAsync();
+
+            if (response.IsSuccessStatusCode)
+            {
+                dynamic responseObject = JsonConvert.DeserializeObject(responseString);
+                return responseObject.choices[0].message.content;
+            }
+            else
+            {
+                throw new Exception(string.Format(Localization.Strings.OpenRouterProvider_API_error, OCRTranslationService.RedactSecrets(responseString, apiKey)));
             }
         }
     }

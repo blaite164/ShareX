@@ -29,6 +29,7 @@ using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using ShareX.OCR;
+using System.Globalization;
 
 namespace ShareX.Tools.Controls;
 
@@ -42,6 +43,12 @@ public class OCRPreview : Control
 
     public static readonly StyledProperty<IReadOnlyList<OCRTextRegion>?> RegionsProperty =
         AvaloniaProperty.Register<OCRPreview, IReadOnlyList<OCRTextRegion>?>(nameof(Regions));
+
+    public static readonly StyledProperty<IReadOnlyList<OCRTranslatedOverlay>?> TranslatedOverlaysProperty =
+        AvaloniaProperty.Register<OCRPreview, IReadOnlyList<OCRTranslatedOverlay>?>(nameof(TranslatedOverlays));
+
+    public static readonly StyledProperty<bool> ShowTranslatedOverlayProperty =
+        AvaloniaProperty.Register<OCRPreview, bool>(nameof(ShowTranslatedOverlay));
 
     public static readonly StyledProperty<IBrush?> HighlightBrushProperty =
         AvaloniaProperty.Register<OCRPreview, IBrush?>(nameof(HighlightBrush));
@@ -77,6 +84,7 @@ public class OCRPreview : Control
     private static readonly Cursor DragCursor = new(StandardCursorType.SizeAll);
 
     private OCRTextRegion? _hoveredRegion;
+    private OCRTranslatedOverlay? _hoveredOverlay;
     // Zoom relative to the fitted size, and how far the image is moved from the center of the content area.
     private double _zoom = 1;
     private Vector _pan;
@@ -85,11 +93,13 @@ public class OCRPreview : Control
     private Point? _pressPoint;
     private OCRTextRegion? _pressRegion;
     private OCRTextRegion? _copiedRegion;
+    private OCRTranslatedOverlay? _pressOverlay;
+    private OCRTranslatedOverlay? _copiedOverlay;
 
     static OCRPreview()
     {
-        AffectsRender<OCRPreview>(SourceProperty, RegionsProperty, HighlightBrushProperty, ImageBorderBrushProperty, PaddingProperty,
-            IsScanningProperty, ScanPositionProperty);
+        AffectsRender<OCRPreview>(SourceProperty, RegionsProperty, TranslatedOverlaysProperty, ShowTranslatedOverlayProperty,
+            HighlightBrushProperty, ImageBorderBrushProperty, PaddingProperty, IsScanningProperty, ScanPositionProperty);
     }
 
     public OCRPreview()
@@ -107,6 +117,18 @@ public class OCRPreview : Control
     {
         get => GetValue(RegionsProperty);
         set => SetValue(RegionsProperty, value);
+    }
+
+    public IReadOnlyList<OCRTranslatedOverlay>? TranslatedOverlays
+    {
+        get => GetValue(TranslatedOverlaysProperty);
+        set => SetValue(TranslatedOverlaysProperty, value);
+    }
+
+    public bool ShowTranslatedOverlay
+    {
+        get => GetValue(ShowTranslatedOverlayProperty);
+        set => SetValue(ShowTranslatedOverlayProperty, value);
     }
 
     public IBrush? HighlightBrush
@@ -148,6 +170,9 @@ public class OCRPreview : Control
     // Raised when a region is clicked, so its text can be copied.
     public event EventHandler<OCRTextRegion>? RegionClicked;
 
+    // Raised when an in-place translated overlay block is clicked, so its translated text can be copied.
+    public event EventHandler<OCRTranslatedOverlay>? OverlayClicked;
+
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
@@ -157,9 +182,10 @@ public class OCRPreview : Control
             ResetZoom();
         }
 
-        if (change.Property == RegionsProperty || change.Property == SourceProperty)
+        if (change.Property == RegionsProperty || change.Property == SourceProperty ||
+            change.Property == TranslatedOverlaysProperty || change.Property == ShowTranslatedOverlayProperty)
         {
-            SetHoveredRegion(null);
+            SetHovered(null, null);
         }
     }
 
@@ -197,6 +223,14 @@ public class OCRPreview : Control
             DrawScanLine(context, imageRect, color);
         }
 
+        double regionScale = scale / GetPixelScale(source);
+
+        if (ShowTranslatedOverlay && TranslatedOverlays is { Count: > 0 } overlays)
+        {
+            DrawTranslatedOverlays(context, imageRect, regionScale, overlays, color);
+            return;
+        }
+
         IReadOnlyList<OCRTextRegion>? regions = Regions;
 
         if (regions == null || regions.Count == 0)
@@ -208,7 +242,6 @@ public class OCRPreview : Control
         IBrush hoverFill = new SolidColorBrush(color, 0.32);
         IBrush copiedFill = new SolidColorBrush(color, 0.55);
         IPen pen = new Pen(new SolidColorBrush(color), 1.5);
-        double regionScale = scale / GetPixelScale(source);
 
         foreach (OCRTextRegion region in regions)
         {
@@ -216,6 +249,213 @@ public class OCRPreview : Control
             IBrush regionFill = ReferenceEquals(region, _copiedRegion) ? copiedFill : ReferenceEquals(region, _hoveredRegion) ? hoverFill : fill;
             context.DrawGeometry(regionFill, pen, geometry);
         }
+    }
+
+    private void DrawTranslatedOverlays(
+        DrawingContext context,
+        Rect imageRect,
+        double regionScale,
+        IReadOnlyList<OCRTranslatedOverlay> overlays,
+        Color accentColor)
+    {
+        IPen hoverPen = new Pen(new SolidColorBrush(accentColor), 1.5);
+        IPen copiedPen = new Pen(new SolidColorBrush(accentColor), 2.5);
+        List<(OCRTranslatedOverlay Overlay, Rect Rect, FormattedText Text)> items = new(overlays.Count);
+
+        foreach (OCRTranslatedOverlay overlay in overlays)
+        {
+            SolidColorBrush fgBrush = new(overlay.ForegroundColor);
+            if (TryFitOverlayLayout(overlay, imageRect, regionScale, fgBrush, out Rect rect, out FormattedText ft))
+            {
+                items.Add((overlay, rect, ft));
+            }
+        }
+
+        using (context.PushClip(new RoundedRect(imageRect, ImageCornerRadius)))
+        {
+            // Draw all background patches first so a neighboring patch never clips adjacent text descenders.
+            foreach (var item in items)
+            {
+                SolidColorBrush bgBrush = new(item.Overlay.BackgroundColor);
+                context.DrawRectangle(bgBrush, null, new RoundedRect(item.Rect, 3.5));
+            }
+
+            foreach (var item in items)
+            {
+                double textY = item.Rect.Y + ((item.Rect.Height - item.Text.Height) / 2.0);
+                using (context.PushClip(item.Rect))
+                {
+                    context.DrawText(item.Text, new Point(item.Rect.X + 3, textY));
+                }
+
+                IPen? border = ReferenceEquals(item.Overlay, _copiedOverlay) ? copiedPen :
+                    ReferenceEquals(item.Overlay, _hoveredOverlay) ? hoverPen : null;
+                if (border != null)
+                {
+                    context.DrawRectangle(null, border, new RoundedRect(item.Rect, 3.5));
+                }
+            }
+        }
+    }
+
+    private static bool TryFitOverlayLayout(
+        OCRTranslatedOverlay overlay,
+        Rect imageRect,
+        double regionScale,
+        IBrush fgBrush,
+        out Rect fittedRect,
+        out FormattedText formattedText)
+    {
+        Rect origRect = GetOverlayScreenRect(overlay, imageRect, regionScale);
+        if (origRect.Width < 4 || origRect.Height < 4)
+        {
+            fittedRect = default;
+            formattedText = null!;
+            return false;
+        }
+
+        double baseFontSize = Math.Clamp(overlay.BaseFontSize * regionScale * 0.95, 8, 256);
+        Typeface typeface = new(FontFamily.Default, FontStyle.Normal, overlay.IsBold ? FontWeight.SemiBold : FontWeight.Normal);
+        FlowDirection flow = overlay.IsRightToLeft ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+        TextAlignment alignment = overlay.Alignment;
+
+        double safeLeft = overlay.SafeRight > overlay.SafeLeft
+            ? Math.Max(imageRect.Left, imageRect.X + (overlay.SafeLeft * regionScale))
+            : imageRect.Left;
+        double safeRight = overlay.SafeRight > overlay.SafeLeft
+            ? Math.Min(imageRect.Right, imageRect.X + (overlay.SafeRight * regionScale))
+            : imageRect.Right;
+
+        safeLeft = Math.Min(safeLeft, origRect.Left);
+        safeRight = Math.Max(safeRight, origRect.Right);
+
+        double maxAvailWidth = alignment switch
+        {
+            TextAlignment.Center => Math.Max(origRect.Width, safeRight - safeLeft),
+            TextAlignment.Right => Math.Max(origRect.Width, origRect.Right - safeLeft),
+            _ => Math.Max(origRect.Width, safeRight - origRect.Left)
+        };
+
+        Rect rect = origRect;
+        double fontSize = baseFontSize;
+
+        if (overlay.IsSingleLine && !overlay.TranslatedText.Contains('\n'))
+        {
+            FormattedText unwrapped = CreateOverlayText(overlay.TranslatedText, fontSize, double.PositiveInfinity, fgBrush, typeface, flow, TextAlignment.Left);
+            double neededWidth = Math.Ceiling(unwrapped.Width) + 8;
+
+            if (neededWidth <= maxAvailWidth)
+            {
+                double targetWidth = Math.Max(origRect.Width, neededWidth);
+                rect = AnchorRectWidth(origRect, targetWidth, alignment, safeLeft, safeRight);
+                double innerWidth = Math.Max(12, rect.Width - 6);
+                FormattedText singleFt = CreateOverlayText(overlay.TranslatedText, fontSize, innerWidth, fgBrush, typeface, flow, alignment);
+                fittedRect = FitRectHeight(rect, origRect, imageRect, singleFt.Height + 2, centerVertically: true);
+                formattedText = singleFt;
+                return true;
+            }
+
+            // Expand to full safe width and let it wrap at original font size rather than shrinking the font.
+            rect = AnchorRectWidth(origRect, maxAvailWidth, alignment, safeLeft, safeRight);
+        }
+
+        double maxTextWidth = Math.Max(12, rect.Width - 6);
+        FormattedText ft = CreateOverlayText(overlay.TranslatedText, fontSize, maxTextWidth, fgBrush, typeface, flow, alignment);
+
+        if (!overlay.IsSingleLine && ft.Height + 4 > rect.Height && maxAvailWidth > rect.Width + 2)
+        {
+            Rect widerRect = AnchorRectWidth(origRect, maxAvailWidth, alignment, safeLeft, safeRight);
+            double widerTextWidth = Math.Max(12, widerRect.Width - 6);
+            FormattedText widerFt = CreateOverlayText(overlay.TranslatedText, fontSize, widerTextWidth, fgBrush, typeface, flow, alignment);
+            if (widerFt.Height < ft.Height - 1)
+            {
+                rect = widerRect;
+                maxTextWidth = widerTextWidth;
+                ft = widerFt;
+            }
+        }
+
+        // Only shrink if the text block cannot fit the entire image canvas vertically.
+        while (ft.Height + 4 > imageRect.Height && fontSize > 8)
+        {
+            fontSize = Math.Max(8, fontSize * 0.92);
+            ft = CreateOverlayText(overlay.TranslatedText, fontSize, maxTextWidth, fgBrush, typeface, flow, alignment);
+        }
+
+        bool singleVisualLine = overlay.IsSingleLine && ft.Height <= fontSize * 1.85;
+        fittedRect = FitRectHeight(rect, origRect, imageRect, ft.Height + (singleVisualLine ? 2 : 4), centerVertically: singleVisualLine);
+        formattedText = ft;
+        return true;
+    }
+
+    private static Rect FitRectHeight(Rect rect, Rect origRect, Rect imageRect, double neededHeight, bool centerVertically)
+    {
+        double targetHeight = Math.Min(imageRect.Height, Math.Max(rect.Height, neededHeight));
+        if (targetHeight <= rect.Height + 0.25)
+        {
+            return rect;
+        }
+
+        double y = centerVertically ? origRect.Center.Y - (targetHeight / 2.0) : rect.Y;
+        y = Math.Clamp(y, imageRect.Top, Math.Max(imageRect.Top, imageRect.Bottom - targetHeight));
+        return new Rect(rect.X, y, rect.Width, targetHeight);
+    }
+
+    private static Rect AnchorRectWidth(Rect origRect, double targetWidth, TextAlignment alignment, double safeLeft, double safeRight)
+    {
+        if (targetWidth <= origRect.Width + 0.5)
+        {
+            return origRect;
+        }
+
+        double x = alignment switch
+        {
+            TextAlignment.Center => origRect.Center.X - (targetWidth / 2.0),
+            TextAlignment.Right => origRect.Right - targetWidth,
+            _ => origRect.X
+        };
+
+        x = Math.Clamp(x, safeLeft, Math.Max(safeLeft, safeRight - targetWidth));
+        double clampedWidth = Math.Min(targetWidth, safeRight - x);
+        return new Rect(x, origRect.Y, Math.Max(origRect.Width, clampedWidth), origRect.Height);
+    }
+
+    private static Rect GetOverlayScreenRect(OCRTranslatedOverlay overlay, Rect imageRect, double regionScale)
+    {
+        double left = imageRect.X + (overlay.Bounds.Left * regionScale);
+        double top = imageRect.Y + (overlay.Bounds.Top * regionScale);
+        double width = overlay.Bounds.Width * regionScale;
+        double height = overlay.Bounds.Height * regionScale;
+        Rect rect = new Rect(left, top, width, height).Inflate(new Thickness(2.5, 1.5));
+
+        double clampedLeft = Math.Max(imageRect.Left, rect.Left);
+        double clampedTop = Math.Max(imageRect.Top, rect.Top);
+        double clampedRight = Math.Min(imageRect.Right, rect.Right);
+        double clampedBottom = Math.Min(imageRect.Bottom, rect.Bottom);
+
+        return new Rect(clampedLeft, clampedTop, Math.Max(0, clampedRight - clampedLeft), Math.Max(0, clampedBottom - clampedTop));
+    }
+
+    private static FormattedText CreateOverlayText(
+        string text,
+        double fontSize,
+        double maxWidth,
+        IBrush brush,
+        Typeface typeface,
+        FlowDirection flowDirection,
+        TextAlignment alignment)
+    {
+        FormattedText ft = new(text, CultureInfo.CurrentCulture, flowDirection, typeface, fontSize, brush)
+        {
+            TextAlignment = alignment
+        };
+
+        if (!double.IsInfinity(maxWidth))
+        {
+            ft.MaxTextWidth = maxWidth;
+        }
+
+        return ft;
     }
 
     private void DrawScanLine(DrawingContext context, Rect imageRect, Color color)
@@ -267,6 +507,8 @@ public class OCRPreview : Control
 
         Point position = e.GetPosition(this);
         _pressPoint = null;
+        _pressRegion = null;
+        _pressOverlay = null;
 
         if (e.ClickCount == 2 && properties.IsLeftButtonPressed)
         {
@@ -279,7 +521,14 @@ public class OCRPreview : Control
         if (properties.IsLeftButtonPressed)
         {
             _pressPoint = position;
-            _pressRegion = HitTestRegion(position);
+            if (IsOverlayModeActive())
+            {
+                _pressOverlay = HitTestOverlay(position);
+            }
+            else
+            {
+                _pressRegion = HitTestRegion(position);
+            }
         }
 
         if (_zoom > 1 && Source != null && TryGetLayout(Source, _zoom, _pan, out _, out _, out Vector pan))
@@ -306,7 +555,7 @@ public class OCRPreview : Control
         {
             if (_pressPoint == null)
             {
-                SetHoveredRegion(null);
+                SetHovered(null, null);
             }
 
             if (TryGetLayout(Source, _zoom, _dragStartPan + (position - dragStart), out _, out _, out Vector pan))
@@ -318,7 +567,7 @@ public class OCRPreview : Control
             return;
         }
 
-        SetHoveredRegion(HitTestRegion(position));
+        UpdateHoverAt(position);
     }
 
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
@@ -332,18 +581,29 @@ public class OCRPreview : Control
             EndDrag();
         }
 
-        if (e.InitialPressMouseButton == MouseButton.Left && _pressPoint is Point pressPoint && IsClickDistance(pressPoint, position) &&
-            _pressRegion != null && ReferenceEquals(HitTestRegion(position), _pressRegion))
+        if (e.InitialPressMouseButton == MouseButton.Left && _pressPoint is Point pressPoint && IsClickDistance(pressPoint, position))
         {
-            OCRTextRegion region = _pressRegion;
-            SetHoveredRegion(region);
-            ShowCopied(region);
-            RegionClicked?.Invoke(this, region);
-            e.Handled = true;
+            if (IsOverlayModeActive() && _pressOverlay != null && ReferenceEquals(HitTestOverlay(position), _pressOverlay))
+            {
+                OCRTranslatedOverlay overlay = _pressOverlay;
+                SetHovered(null, overlay);
+                ShowCopiedOverlay(overlay);
+                OverlayClicked?.Invoke(this, overlay);
+                e.Handled = true;
+            }
+            else if (!IsOverlayModeActive() && _pressRegion != null && ReferenceEquals(HitTestRegion(position), _pressRegion))
+            {
+                OCRTextRegion region = _pressRegion;
+                SetHovered(region, null);
+                ShowCopied(region);
+                RegionClicked?.Invoke(this, region);
+                e.Handled = true;
+            }
         }
 
         _pressPoint = null;
         _pressRegion = null;
+        _pressOverlay = null;
     }
 
     private static bool IsClickDistance(Point a, Point b)
@@ -356,8 +616,19 @@ public class OCRPreview : Control
     private void ShowCopied(OCRTextRegion region)
     {
         _copiedRegion = region;
+        _copiedOverlay = null;
         ToolTip.SetIsOpen(this, false);
         ToolTip.SetTip(this, CopiedText ?? region.Text);
+        ToolTip.SetIsOpen(this, true);
+        InvalidateVisual();
+    }
+
+    private void ShowCopiedOverlay(OCRTranslatedOverlay overlay)
+    {
+        _copiedOverlay = overlay;
+        _copiedRegion = null;
+        ToolTip.SetIsOpen(this, false);
+        ToolTip.SetTip(this, CopiedText ?? overlay.TranslatedText);
         ToolTip.SetIsOpen(this, true);
         InvalidateVisual();
     }
@@ -371,7 +642,7 @@ public class OCRPreview : Control
     protected override void OnPointerExited(PointerEventArgs e)
     {
         base.OnPointerExited(e);
-        SetHoveredRegion(null);
+        SetHovered(null, null);
     }
 
     private void EndDrag()
@@ -408,7 +679,7 @@ public class OCRPreview : Control
             _zoom = zoom;
             _pan = clampedPan;
             UpdateCursor();
-            SetHoveredRegion(HitTestRegion(point));
+            UpdateHoverAt(point);
             InvalidateVisual();
         }
     }
@@ -425,22 +696,67 @@ public class OCRPreview : Control
     // A hand shows that the image can be dragged or that the region under the pointer can be clicked.
     private void UpdateCursor()
     {
-        Cursor = _dragStart != null ? DragCursor : _zoom > 1 || _hoveredRegion != null ? HandCursor : null;
+        Cursor = _dragStart != null ? DragCursor : _zoom > 1 || _hoveredRegion != null || _hoveredOverlay != null ? HandCursor : null;
     }
 
-    private void SetHoveredRegion(OCRTextRegion? region)
+    private bool IsOverlayModeActive() => ShowTranslatedOverlay && TranslatedOverlays is { Count: > 0 };
+
+    private void UpdateHoverAt(Point position)
     {
-        if (ReferenceEquals(region, _hoveredRegion))
+        if (IsOverlayModeActive())
+        {
+            SetHovered(null, HitTestOverlay(position));
+        }
+        else
+        {
+            SetHovered(HitTestRegion(position), null);
+        }
+    }
+
+    private void SetHovered(OCRTextRegion? region, OCRTranslatedOverlay? overlay)
+    {
+        if (ReferenceEquals(region, _hoveredRegion) && ReferenceEquals(overlay, _hoveredOverlay))
         {
             return;
         }
 
         _hoveredRegion = region;
+        _hoveredOverlay = overlay;
         _copiedRegion = null;
-        ToolTip.SetTip(this, region?.Text);
-        ToolTip.SetIsOpen(this, region != null);
+        _copiedOverlay = null;
+
+        string? tip = overlay != null
+            ? $"{overlay.TranslatedText}{Environment.NewLine}({overlay.OriginalText})"
+            : region?.Text;
+        ToolTip.SetTip(this, tip);
+        ToolTip.SetIsOpen(this, tip != null);
         UpdateCursor();
         InvalidateVisual();
+    }
+
+    private OCRTranslatedOverlay? HitTestOverlay(Point point)
+    {
+        Bitmap? source = Source;
+        IReadOnlyList<OCRTranslatedOverlay>? overlays = TranslatedOverlays;
+
+        if (source == null || overlays == null || !TryGetImageRect(source, out Rect imageRect, out double scale) || !imageRect.Contains(point))
+        {
+            return null;
+        }
+
+        double regionScale = scale / GetPixelScale(source);
+        foreach (OCRTranslatedOverlay overlay in overlays)
+        {
+            Rect rect = TryFitOverlayLayout(overlay, imageRect, regionScale, Brushes.Transparent, out Rect fitted, out _)
+                ? fitted
+                : GetOverlayScreenRect(overlay, imageRect, regionScale);
+            if (rect.Contains(point))
+            {
+                return overlay;
+            }
+        }
+
+        return null;
     }
 
     private OCRTextRegion? HitTestRegion(Point point)

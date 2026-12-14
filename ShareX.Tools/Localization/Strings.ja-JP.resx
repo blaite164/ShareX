@@ -1627,35 +1627,23 @@
   <data name="NetworkMonitorWindow_Target" xml:space="preserve">
     <value>ターゲット</value>
   </data>
-  <data name="OCROptions_Bing" xml:space="preserve">
-    <value>Bing</value>
+  <data name="OCRWindow_AI_provider" xml:space="preserve">
+    <value>AI プロバイダー</value>
   </data>
-  <data name="OCROptions_DeepL" xml:space="preserve">
-    <value>DeepL</value>
+  <data name="OCRWindow_AI_unexpected_format" xml:space="preserve">
+    <value>AI プロバイダーから予期しない翻訳形式が返されました。</value>
   </data>
-  <data name="OCROptions_DuckDuckGo" xml:space="preserve">
-    <value>DuckDuckGo</value>
+  <data name="OCRWindow_API_key" xml:space="preserve">
+    <value>API キー</value>
   </data>
-  <data name="OCROptions_Google_Images" xml:space="preserve">
-    <value>Google 画像検索</value>
+  <data name="OCRWindow_API_key_missing" xml:space="preserve">
+    <value>API キーが設定されていません。翻訳設定を開いてキーを追加してください。</value>
   </data>
-  <data name="OCROptions_Google_Search" xml:space="preserve">
-    <value>Google 検索</value>
-  </data>
-  <data name="OCROptions_Google_Translate" xml:space="preserve">
-    <value>Google 翻訳</value>
-  </data>
-  <data name="OCRViewModel_New_service_name" xml:space="preserve">
-    <value>名前</value>
+  <data name="OCRWindow_API_key_placeholder" xml:space="preserve">
+    <value>API キーを入力してください</value>
   </data>
   <data name="OCRWindow_Close" xml:space="preserve">
     <value>閉じる</value>
-  </data>
-  <data name="OCRWindow_Close_after_opening" xml:space="preserve">
-    <value>開いた後に閉じる</value>
-  </data>
-  <data name="OCRWindow_Close_previous_window" xml:space="preserve">
-    <value>新しい OCR 開始時に前のウィンドウを閉じる</value>
   </data>
   <data name="OCRWindow_Copied_to_clipboard" xml:space="preserve">
     <value>クリップボードにコピーしました</value>
@@ -1666,32 +1654,41 @@
   <data name="OCRWindow_Copy_recognized_text_automatically" xml:space="preserve">
     <value>認識したテキストを自動的にコピー</value>
   </data>
-  <data name="OCRWindow_Edit_services" xml:space="preserve">
-    <value>サービスを編集</value>
+  <data name="OCRWindow_Gemini_Auto_model" xml:space="preserve">
+    <value>自動（推奨）</value>
   </data>
-  <data name="OCRWindow_Name" xml:space="preserve">
-    <value>名前</value>
+  <data name="OCRWindow_Hide_API_key" xml:space="preserve">
+    <value>API キーを隠す</value>
   </data>
-  <data name="OCRWindow_New" xml:space="preserve">
-    <value>新規</value>
+  <data name="OCRWindow_Invalid_custom_API_URL" xml:space="preserve">
+    <value>カスタム API URL は HTTPS（または localhost のみ HTTP）を使用する必要があります。</value>
+  </data>
+  <data name="OCRWindow_Model" xml:space="preserve">
+    <value>モデル</value>
+  </data>
+  <data name="OCRWindow_No_image_loaded" xml:space="preserve">
+    <value>画像が読み込まれていません。</value>
   </data>
   <data name="OCRWindow_No_text_found" xml:space="preserve">
     <value>テキストが見つかりません</value>
   </data>
-  <data name="OCRWindow_Open_service" xml:space="preserve">
-    <value>サービスを開く...</value>
+  <data name="OCRWindow_Overlay_translation_on_image" xml:space="preserve">
+    <value>画像の上に翻訳を重ねて表示</value>
   </data>
-  <data name="OCRWindow_Remove" xml:space="preserve">
-    <value>削除</value>
+  <data name="OCRWindow_Provider_empty_response" xml:space="preserve">
+    <value>{0} が空の応答を返しました。</value>
   </data>
-  <data name="OCRWindow_Reset" xml:space="preserve">
-    <value>リセット</value>
+  <data name="OCRWindow_Provider_unexpected_response" xml:space="preserve">
+    <value>{0} からの予期しない応答です。</value>
+  </data>
+  <data name="OCRWindow_Refresh_models" xml:space="preserve">
+    <value>モデルを更新</value>
   </data>
   <data name="OCRWindow_Result" xml:space="preserve">
     <value>結果</value>
   </data>
-  <data name="OCRWindow_Select_a_service" xml:space="preserve">
-    <value>サービスを選択</value>
+  <data name="OCRWindow_Search_image_with_Google_Lens" xml:space="preserve">
+    <value>Google レンズで画像を検索</value>
   </data>
   <data name="OCRWindow_Select_image" xml:space="preserve">
     <value>画像を選択...</value>
@@ -1708,14 +1705,23 @@
   <data name="OCRWindow_ShareX_Optical_character_recognition" xml:space="preserve">
     <value>ShareX - 光学文字認識</value>
   </data>
+  <data name="OCRWindow_Show_API_key" xml:space="preserve">
+    <value>API キーを表示</value>
+  </data>
   <data name="OCRWindow_Single_line" xml:space="preserve">
     <value>単一行</value>
   </data>
-  <data name="OCRWindow_URL" xml:space="preserve">
-    <value>URL</value>
+  <data name="OCRWindow_Target_language" xml:space="preserve">
+    <value>翻訳言語</value>
   </data>
-  <data name="OCRWindow_Use_0_where_the_recognized_text_belongs" xml:space="preserve">
-    <value>認識したテキストを挿入する位置に {0} を使用してください</value>
+  <data name="OCRWindow_Translate_to_0" xml:space="preserve">
+    <value>{0} に翻訳</value>
+  </data>
+  <data name="OCRWindow_Translation_provider" xml:space="preserve">
+    <value>プロバイダー</value>
+  </data>
+  <data name="OCRWindow_Translation_settings" xml:space="preserve">
+    <value>翻訳設定</value>
   </data>
   <data name="OpenRouterProvider_API_error" xml:space="preserve">
     <value>OpenRouter API からのエラー: {0}</value>

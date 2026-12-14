@@ -27,6 +27,25 @@ using ShareX.HelpersLib;
 
 namespace ShareX.Tools;
 
+public enum OCRTranslationProvider
+{
+    Google,
+    Bing,
+    Yandex,
+    MyMemory,
+    DeepL,
+    AI
+}
+
+public enum OCRAIProvider
+{
+    Gemini,
+    OpenAI,
+    OpenRouter,
+    DeepSeek,
+    Zai
+}
+
 public sealed class OCROptions
 {
     public bool SingleLine { get; set; }
@@ -34,21 +53,31 @@ public sealed class OCROptions
     public bool SeparateParagraphs { get; set; } = true;
     public bool Silent { get; set; }
     public bool AutoCopy { get; set; }
-    public List<OCRServiceLinkOption> ServiceLinks { get; set; } = DefaultServiceLinks;
-    public bool CloseWindowAfterOpeningServiceLink { get; set; }
+    public bool AutoTranslate { get; set; }
+    public bool OverlayTranslationOnImage { get; set; } = true;
+    public OCRTranslationProvider TranslationProvider { get; set; } = OCRTranslationProvider.Google;
+    public string TranslationTargetLanguage { get; set; } = "en";
+    [JsonEncrypt]
+    public string DeepLAPIKey { get; set; } = string.Empty;
+    public string DeepLCustomURL { get; set; } = string.Empty;
+    public OCRAIProvider TranslationAIProvider { get; set; } = OCRAIProvider.Gemini;
+    [JsonEncrypt]
+    public string OCRAIGeminiAPIKey { get; set; } = string.Empty;
+    [JsonEncrypt]
+    public string OCRAIOpenAIAPIKey { get; set; } = string.Empty;
+    [JsonEncrypt]
+    public string OCRAIOpenRouterAPIKey { get; set; } = string.Empty;
+    [JsonEncrypt]
+    public string OCRAIDeepSeekAPIKey { get; set; } = string.Empty;
+    [JsonEncrypt]
+    public string OCRAIZaiAPIKey { get; set; } = string.Empty;
+    public string OCRAIGeminiModel { get; set; } = OCRTranslationService.GeminiAutoModelId;
+    public string OCRAIOpenAIModel { get; set; } = "gpt-4.1-mini";
+    public string OCRAIOpenRouterModel { get; set; } = "google/gemini-2.5-flash";
+    public string OCRAIDeepSeekModel { get; set; } = "deepseek-chat";
+    public string OCRAIZaiModel { get; set; } = "glm-4.5-flash";
     public bool ClosePreviousWindow { get; set; }
-    public int SelectedServiceLink { get; set; }
     public WindowState WindowState { get; set; } = new();
     // Width of the result panel beside the image preview; 0 uses the default.
     public double ResultPanelWidth { get; set; }
-
-    public static List<OCRServiceLinkOption> DefaultServiceLinks =>
-    [
-            new(Localization.Strings.OCROptions_Google_Translate, "https://translate.google.com/?sl=auto&tl=en&text={0}&op=translate"),
-            new(Localization.Strings.OCROptions_Google_Search, "https://www.google.com/search?q={0}"),
-            new(Localization.Strings.OCROptions_Google_Images, "https://www.google.com/search?q={0}&tbm=isch"),
-            new(Localization.Strings.OCROptions_Bing, "https://www.bing.com/search?q={0}"),
-            new(Localization.Strings.OCROptions_DuckDuckGo, "https://duckduckgo.com/?q={0}"),
-            new(Localization.Strings.OCROptions_DeepL, "https://www.deepl.com/translator#auto/en/{0}")
-    ];
 }

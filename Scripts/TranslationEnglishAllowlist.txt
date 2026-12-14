@@ -461,15 +461,6 @@ ShareX.Tools|MonitorTestWindow_Gradient|2523561c32e9d8dfe5ec6d2e640936e871c0d14f
 ShareX.Tools|MonitorTestWindow_Monitor_test|077a7997cf188d6eee3bb2a03611bd406067177e3ffd553e86d66941e6cab85f|de,nl-NL
 ShareX.Tools|MonitorTestWindow_RGB|88b5990f3ff597306bb82cf38ac0d3ecbb7117d57d7424eab20cc938a5083bb1|ar-YE,cs,da,de,es-MX,es,fa-IR,fr,he-IL,hi,hu,id-ID,it-IT,ja-JP,ko-KR,nl-NL,pl,pt-BR,pt-PT,ro,ru,sv,th,tr,uk,vi-VN,zh-CN,zh-TW
 ShareX.Tools|MonitorTestWindow_ShareX_Monitor_Test|b1bf9448ba30dfce87d1c285c9c25d3b15e5fe1aa074d5d770160526514998d8|de,nl-NL
-ShareX.Tools|OCROptions_Bing|7bd52326e67606977db454affcf9897cfdbff8bef955a2b88bbef19727931346|ar-YE,cs,da,de,es-MX,es,fa-IR,fr,he-IL,hi,hu,id-ID,it-IT,ja-JP,ko-KR,nl-NL,pl,pt-BR,pt-PT,ro,ru,sv,th,tr,uk,vi-VN,zh-CN,zh-TW
-ShareX.Tools|OCROptions_DeepL|35d1922b7f8dba991b0a58fad7c6a5553f81a119f825668e71caf20c37c8e0a0|ar-YE,cs,da,de,es-MX,es,fa-IR,fr,he-IL,hi,hu,id-ID,it-IT,ja-JP,ko-KR,nl-NL,pl,pt-BR,pt-PT,ro,ru,sv,th,tr,uk,vi-VN,zh-CN,zh-TW
-ShareX.Tools|OCROptions_DuckDuckGo|1f571f93ab710c233fb1d052c4e8e15ccba29e6d8238cf4f8b1e77aabb4eaaa8|ar-YE,cs,da,de,es-MX,es,fa-IR,fr,he-IL,hi,hu,id-ID,it-IT,ja-JP,ko-KR,nl-NL,pl,pt-BR,pt-PT,ro,ru,sv,th,tr,uk,vi-VN,zh-CN,zh-TW
-ShareX.Tools|OCROptions_Google_Images|64157ce43faddeef88ef4652466f3f8755fab1c166a17f05bdc4cd3121812413|da,fr
-ShareX.Tools|OCROptions_Google_Search|3be7914e361cbbdecc520c0721f06e4f6d78cc213758673655b7cbfc0e66eba3|da
-ShareX.Tools|OCROptions_Google_Translate|47a414e6183a37517875e843a5eddd84aa914af0a455d301df070ea896728bbb|da
-ShareX.Tools|OCRViewModel_New_service_name|dcd1d5223f73b3a965c07e3ff5dbee3eedcfedb806686a05b9b3868a2c3d6d50|de
-ShareX.Tools|OCRWindow_Name|dcd1d5223f73b3a965c07e3ff5dbee3eedcfedb806686a05b9b3868a2c3d6d50|de
-ShareX.Tools|OCRWindow_URL|e7a241debad56609ee660a5d2ef258a1aceb7357ff210ac66d7280b3add02a9a|da,de,es-MX,es,fa-IR,fr,hi,hu,id-ID,it-IT,ja-JP,ko-KR,nl-NL,pt-BR,pt-PT,ro,sv,th,vi-VN
 ShareX.Tools|PinToScreenOptionsWindow_Placement|4df9939944a7b324991dfbe49dcfc0813f1f474311eee2e207b53442495887e8|fr
 ShareX.Tools|PinToScreenWindow_Options|d0db8b5e364b6989e4b8f38a2b3846b87d99a51c1592ebf35d21cc66405a8e39|fr,nl-NL
 ShareX.Tools|QRCodeWindow_Image_viewer_title|5a779155eadaaa3b21f6dd7a5d95e02a389edafbb2c1b00e1b3ecdf19892315a|de,nl-NL
@@ -888,3 +879,4 @@ ShareX.HelpersLib|HotkeyType_PixelEditor|e93c7ef2edf40b21ec7a6e9d6744ce48087d4c4
 ShareX|MainMenuBuilder_PixelEditor|5efaa51a9ef6c4b088a6f18a2b65bc3713b3adabf8ac5236d278b1e3fbbe1883|da,de,nl-NL
 ShareX.PixelEditor|Slice_PivotX|797d5d010133d5714e73c7c0ce95e12bccfb72ec427682fbca793280172481c7|fr,id-ID,ro,tr
 ShareX.PixelEditor|Slice_PivotY|680fb4bba602e1f79ad27382acca6eca1a0e43386631504a1903ae97a4c9b446|fr,id-ID,ro,tr
+ShareX.Tools|OCRWindow_Model|5e2c614c23f02239bc03c6c04fcb681950f9e72bf8fdff6be79c79841cbb10c0|cs,da,id-ID,nl-NL,pl,ro,tr

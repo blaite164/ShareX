@@ -37,7 +37,7 @@ public sealed record OCRTextRegion(SKPoint[] Points, string Text, float Score)
 
 // Regions that sit side by side, joined in reading order. Height is the typical text height of the line.
 // StartsParagraph is true when the line is set apart from the one above it, so it begins a new block of text.
-public sealed record OCRTextLine(string Text, SKRect Bounds, float Height, bool StartsParagraph);
+public sealed record OCRTextLine(string Text, SKRect Bounds, float Height, bool StartsParagraph, IReadOnlyList<OCRTextRegion>? Regions = null);
 
 public sealed class OCRResult
 {
@@ -305,7 +305,7 @@ public sealed class OCRResult
 
         // The median keeps one tall or short box, such as a symbol, from deciding the height of the whole line.
         float height = Median(ordered.Select(GetRegionLineHeight));
-        return new OCRTextLine(text, bounds, height, false);
+        return new OCRTextLine(text, bounds, height, false, ordered);
     }
 
     private static OCRTextLine CreateVerticalLine(List<OCRTextRegion> group)
@@ -320,7 +320,7 @@ public sealed class OCRResult
         }
 
         float charSize = Median(ordered.Select(GetRegionLineHeight));
-        return new OCRTextLine(text, bounds, charSize, false);
+        return new OCRTextLine(text, bounds, charSize, false, ordered);
     }
 
     private static bool IsSameLine(List<OCRTextRegion> line, OCRTextRegion region)
@@ -353,6 +353,7 @@ public sealed class OCRResult
         }
 
         float lineGap = GetLineGap(lines);
+        bool[] inUniformRun = FindUniformPitchRuns(lines);
         List<OCRTextLine> result = [lines[0]];
 
         for (int i = 1; i < lines.Count; i++)
@@ -361,8 +362,14 @@ public sealed class OCRResult
             OCRTextLine line = lines[i];
             float height = Math.Min(previous.Height, line.Height);
 
+            float gap = GetNormalizedLineGap(previous, line);
+            bool exceedsUniformBoundary = !inUniformRun[i] &&
+                ((i + 1 < lines.Count && inUniformRun[i + 1] && gap > GetNormalizedLineGap(line, lines[i + 1]) + ParagraphGapMargin) ||
+                 (i - 1 >= 1 && inUniformRun[i - 1] && gap > GetNormalizedLineGap(lines[i - 2], previous) + ParagraphGapMargin));
+
             bool startsParagraph = height > 0 &&
-                (GetGap(previous, line) / height > Math.Max(lineGap * 2, lineGap + ParagraphGapMargin) ||
+                ((!inUniformRun[i] && gap > Math.Max(lineGap * 2, lineGap + ParagraphGapMargin)) ||
+                exceedsUniformBoundary ||
                 Math.Max(previous.Height, line.Height) / height >= ParagraphHeightRatio ||
                 !OverlapsHorizontally(previous, line));
 
@@ -429,7 +436,7 @@ public sealed class OCRResult
 
             if (height > 0 && Math.Max(previous.Height, line.Height) / height < ParagraphHeightRatio && OverlapsHorizontally(previous, line))
             {
-                gaps.Add(Math.Max(GetGap(previous, line), 0) / height);
+                gaps.Add(GetNormalizedLineGap(previous, line));
             }
         }
 
@@ -467,9 +474,79 @@ public sealed class OCRResult
         return gaps[(gaps.Count - 1) / 4];
     }
 
-    private static float GetGap(OCRTextLine upper, OCRTextLine lower)
+    private static float GetNormalizedLineGap(OCRTextLine upper, OCRTextLine lower)
     {
-        return lower.Bounds.Top - upper.Bounds.Bottom;
+        float avgHeight = (upper.Height + lower.Height) * 0.5f;
+        if (avgHeight <= 0)
+        {
+            return 0f;
+        }
+
+        float centerGap = (lower.Bounds.MidY - upper.Bounds.MidY) - avgHeight;
+        return Math.Max(centerGap, 0f) / avgHeight;
+    }
+
+    private static bool[] FindUniformPitchRuns(List<OCRTextLine> lines)
+    {
+        bool[] inUniformRun = new bool[lines.Count];
+        int runStart = -1;
+        int runEnd = -1;
+        float prevPitch = 0f;
+        float runMinPitch = 0f;
+        float runMaxPitch = 0f;
+
+        void FinalizeRun()
+        {
+            if (runStart >= 1 && runEnd - runStart + 1 >= 3)
+            {
+                for (int k = runStart; k <= runEnd; k++)
+                {
+                    inUniformRun[k] = true;
+                }
+            }
+            runStart = -1;
+            runEnd = -1;
+        }
+
+        for (int i = 1; i < lines.Count; i++)
+        {
+            OCRTextLine previous = lines[i - 1];
+            OCRTextLine line = lines[i];
+            float minHeight = Math.Min(previous.Height, line.Height);
+            float pitch = line.Bounds.MidY - previous.Bounds.MidY;
+            bool valid = minHeight > 0 &&
+                Math.Max(previous.Height, line.Height) / minHeight < ParagraphHeightRatio &&
+                OverlapsHorizontally(previous, line) &&
+                pitch > 0;
+
+            if (!valid)
+            {
+                FinalizeRun();
+                continue;
+            }
+
+            if (runStart >= 1 &&
+                Math.Max(prevPitch, pitch) <= Math.Min(prevPitch, pitch) * 1.15f &&
+                Math.Max(runMaxPitch, pitch) <= Math.Min(runMinPitch, pitch) * 1.20f)
+            {
+                runEnd = i;
+                prevPitch = pitch;
+                runMinPitch = Math.Min(runMinPitch, pitch);
+                runMaxPitch = Math.Max(runMaxPitch, pitch);
+            }
+            else
+            {
+                FinalizeRun();
+                runStart = i;
+                runEnd = i;
+                prevPitch = pitch;
+                runMinPitch = pitch;
+                runMaxPitch = pitch;
+            }
+        }
+
+        FinalizeRun();
+        return inUniformRun;
     }
 
     private static float GetVerticalGap(OCRTextLine previous, OCRTextLine next, bool rightToLeft)

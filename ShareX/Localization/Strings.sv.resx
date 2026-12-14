@@ -2528,9 +2528,6 @@ Vill du avbryta den aktiva skärminspelningen?</value>
   <data name="TaskSettingsWindow_Close" xml:space="preserve">
     <value>Stäng</value>
   </data>
-  <data name="TaskSettingsWindow_CloseOCRWindowAfterOpeningServiceLink" xml:space="preserve">
-    <value>Stäng OCR-fönstret efter att en tjänstlänk har öppnats</value>
-  </data>
   <data name="TaskSettingsWindow_ClosePreviousOCRWindow" xml:space="preserve">
     <value>Stäng föregående OCR-fönster när en ny OCR startas</value>
   </data>

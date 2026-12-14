@@ -189,7 +189,8 @@ public static class ToolsIntegration
         OCROptions options,
         OCRRecognitionHandler recognize,
         OCRRegionCaptureHandler selectRegion,
-        Action<OCROptions>? optionsChanged = null)
+        Action<OCROptions>? optionsChanged = null,
+        AIOptions? aiOptions = null)
     {
         AvaloniaBootstrapper.EnsureInitialized();
         TaskCompletionSource<string?> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -201,7 +202,7 @@ public static class ToolsIntegration
                 CloseOpenOCRWindowsOnUIThread();
             }
 
-            OCRWindow window = new(imageData, options, recognize, selectRegion, optionsChanged);
+            OCRWindow window = new(imageData, options, recognize, selectRegion, optionsChanged, aiOptions);
             OpenOCRWindows.Add(window);
             window.Closed += (_, _) =>
             {

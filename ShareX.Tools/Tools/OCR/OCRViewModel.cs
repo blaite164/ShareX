@@ -28,61 +28,55 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ShareX.HelpersLib;
 using ShareX.OCR;
+using SkiaSharp;
 using System.Collections.ObjectModel;
-using System.ComponentModel;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace ShareX.Tools;
-
-public sealed partial class OCRServiceLinkOption : ObservableObject
-{
-    [ObservableProperty]
-    private string _name;
-
-    [ObservableProperty]
-    private string _url;
-
-    public OCRServiceLinkOption() : this(string.Empty, string.Empty)
-    {
-    }
-
-    public OCRServiceLinkOption(string name, string url)
-    {
-        _name = name;
-        _url = url;
-    }
-
-    public string? GenerateLink(string input)
-    {
-        if (string.IsNullOrWhiteSpace(input) || string.IsNullOrWhiteSpace(Url))
-        {
-            return null;
-        }
-
-        return string.Format(Url, URLHelpers.URLEncode(input));
-    }
-
-    public override string ToString() => Name;
-}
 
 public delegate Task<OCRResult> OCRRecognitionHandler(byte[] imageData);
 public delegate Task<byte[]?> OCRRegionCaptureHandler();
 
 public sealed partial class OCRViewModel : ViewModelBase, IDisposable
 {
+    private sealed record CachedTranslation(
+        IReadOnlyList<OCRTranslationBlock> Blocks,
+        IReadOnlyList<string> TranslatedSegments,
+        IReadOnlyList<OCRTranslatedOverlay> Overlays);
+
     private readonly OCROptions _options;
     private readonly OCRRecognitionHandler _recognize;
     private readonly Action<OCROptions>? _optionsChanged;
+    private readonly AIOptions? _aiOptions;
+    private readonly Dictionary<string, CachedTranslation> _translationCache = [];
+    private readonly Dictionary<OCRAIProvider, IReadOnlyList<OCRAIModelOption>> _sessionAIModels = [];
+    private readonly Dictionary<OCRAIProvider, string> _aiApiKeys = [];
+    private readonly Dictionary<OCRAIProvider, string> _aiModels = [];
+
     private byte[] _sourceImageData;
+    private SKBitmap? _sourceSkBitmap;
     private OCRResult? _lastResult;
     private int _recognitionVersion;
+    private CancellationTokenSource? _translationCts;
+    private string _deepLAPIKey = string.Empty;
+    private OCRAIProvider _selectedAIProvider;
+    private bool _isUpdatingModels;
 
-    public ObservableCollection<OCRServiceLinkOption> ServiceLinks { get; } = [];
+    public IReadOnlyList<OCRTranslationLanguage> TargetLanguages => OCRTranslationService.SupportedLanguages;
+    public IReadOnlyList<OCRTranslationProvider> TranslationProviders { get; } = Enum.GetValues<OCRTranslationProvider>();
+    public IReadOnlyList<OCRAIProviderOption> AIProviders => OCRTranslationService.SupportedAIProviders;
+    public ObservableCollection<OCRAIModelOption> AvailableAIModels { get; } = [];
 
     [ObservableProperty]
     private Bitmap? _sourceImage;
 
     [ObservableProperty]
     private IReadOnlyList<OCRTextRegion>? _textRegions;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowTranslatedOverlay))]
+    private IReadOnlyList<OCRTranslatedOverlay>? _translatedOverlays;
 
     [ObservableProperty]
     private bool _noTextFound;
@@ -98,20 +92,52 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
     private bool _autoCopy;
 
     [ObservableProperty]
-    private bool _closeAfterOpeningService;
+    [NotifyPropertyChangedFor(nameof(ShowTranslatedOverlay))]
+    private bool _translateEnabled;
 
     [ObservableProperty]
-    private bool _closePreviousWindow;
+    [NotifyPropertyChangedFor(nameof(ShowTranslatedOverlay))]
+    private bool _overlayTranslationOnImage;
 
     [ObservableProperty]
-    private OCRServiceLinkOption? _selectedServiceLink;
+    [NotifyPropertyChangedFor(nameof(NeedsAPIKey))]
+    [NotifyPropertyChangedFor(nameof(IsAIProvider))]
+    [NotifyPropertyChangedFor(nameof(ActiveAPIKey))]
+    [NotifyPropertyChangedFor(nameof(CanRefreshModels))]
+    private OCRTranslationProvider _selectedProvider;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasEditingService))]
-    private OCRServiceLinkOption? _editingServiceLink;
+    private OCRAIProviderOption _selectedAIProviderOption;
 
     [ObservableProperty]
-    private bool _isEditingServices;
+    private OCRAIModelOption? _selectedAIModelOption;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(TranslateToggleLabel))]
+    private OCRTranslationLanguage _selectedTargetLanguage;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(APIKeyVisibilityTooltip))]
+    private bool _isAPIKeyVisible;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanRefreshModels))]
+    private bool _isRefreshingModels;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasModelRefreshStatus))]
+    private string _modelRefreshStatus = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSearchImage))]
+    private bool _isSearchingGoogleLens;
+
+    [ObservableProperty]
+    private bool _isEditingTranslation;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanUseResult))]
+    private bool _isTranslating;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsIdle))]
@@ -128,41 +154,110 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
     public Func<Task<byte[]?>>? SelectRegionRequested { get; set; }
     public Func<Task<byte[]?>>? SelectImageRequested { get; set; }
     public Func<string, Task>? CopyTextRequested { get; set; }
-    public Action? CloseRequested { get; set; }
 
     public bool IsIdle => !IsBusy;
     public bool CanSeparateParagraphs => !SingleLine;
-    public bool CanUseResult => !IsBusy && !string.IsNullOrWhiteSpace(ResultText);
+    public bool CanUseResult => !IsBusy && !IsTranslating && !string.IsNullOrWhiteSpace(ResultText);
+    public bool CanSearchImage => !IsSearchingGoogleLens && _sourceImageData is { Length: > 0 };
     public bool HasError => !string.IsNullOrWhiteSpace(ErrorMessage);
-    public bool HasServices => ServiceLinks.Count > 0;
-    public bool HasEditingService => EditingServiceLink != null;
+    public bool ShowTranslatedOverlay => TranslateEnabled && OverlayTranslationOnImage && TranslatedOverlays is { Count: > 0 };
+    public bool NeedsAPIKey => SelectedProvider is OCRTranslationProvider.DeepL or OCRTranslationProvider.AI;
+    public bool IsAIProvider => SelectedProvider == OCRTranslationProvider.AI;
+    public bool CanRefreshModels => !IsRefreshingModels && IsAIProvider;
+    public bool HasModelRefreshStatus => !string.IsNullOrWhiteSpace(ModelRefreshStatus);
+    public string APIKeyVisibilityTooltip => IsAPIKeyVisible
+        ? Localization.Strings.OCRWindow_Hide_API_key
+        : Localization.Strings.OCRWindow_Show_API_key;
+    public string TranslateToggleLabel => string.Format(
+        Localization.Strings.OCRWindow_Translate_to_0,
+        SelectedTargetLanguage.GetLabelDisplayName());
     public string Result => ResultText.Trim();
+
+    public string ActiveAPIKey
+    {
+        get => SelectedProvider switch
+        {
+            OCRTranslationProvider.DeepL => _deepLAPIKey,
+            OCRTranslationProvider.AI => GetActiveAIKey(),
+            _ => string.Empty
+        };
+        set
+        {
+            string next = value ?? string.Empty;
+            if (SelectedProvider == OCRTranslationProvider.DeepL)
+            {
+                if (string.Equals(_deepLAPIKey, next, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                _deepLAPIKey = next;
+            }
+            else if (SelectedProvider == OCRTranslationProvider.AI)
+            {
+                if (string.Equals(GetActiveAIKey(), next, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                _aiApiKeys[_selectedAIProvider] = next;
+            }
+            else
+            {
+                return;
+            }
+
+            OnPropertyChanged();
+            SaveOptions();
+        }
+    }
 
     public OCRViewModel(
         byte[] sourceImageData,
         OCROptions options,
         OCRRecognitionHandler recognize,
-        Action<OCROptions>? optionsChanged = null)
+        Action<OCROptions>? optionsChanged = null,
+        AIOptions? aiOptions = null)
     {
         _sourceImageData = sourceImageData;
         _options = options;
         _recognize = recognize;
         _optionsChanged = optionsChanged;
+        _aiOptions = aiOptions;
 
         _singleLine = options.SingleLine;
         _separateParagraphs = options.SeparateParagraphs;
         _autoCopy = options.AutoCopy;
-        _closeAfterOpeningService = options.CloseWindowAfterOpeningServiceLink;
-        _closePreviousWindow = options.ClosePreviousWindow;
+        _translateEnabled = options.AutoTranslate;
+        _overlayTranslationOnImage = options.OverlayTranslationOnImage;
+        _selectedProvider = options.TranslationProvider;
+        _selectedTargetLanguage = OCRTranslationService.ResolveLanguage(options.TranslationTargetLanguage);
+        _deepLAPIKey = options.DeepLAPIKey ?? string.Empty;
 
-        foreach (OCRServiceLinkOption service in options.ServiceLinks)
-        {
-            AddService(service);
-        }
-        _selectedServiceLink = ServiceLinks.Count > 0
-            ? ServiceLinks[Math.Clamp(options.SelectedServiceLink, 0, ServiceLinks.Count - 1)]
-            : null;
+        _selectedAIProvider = Enum.IsDefined(options.TranslationAIProvider)
+            ? options.TranslationAIProvider
+            : OCRAIProvider.Gemini;
+        _selectedAIProviderOption = ResolveAIProviderOption(_selectedAIProvider);
 
+        _aiApiKeys[OCRAIProvider.Gemini] = !string.IsNullOrWhiteSpace(options.OCRAIGeminiAPIKey)
+            ? options.OCRAIGeminiAPIKey
+            : (aiOptions?.GeminiAPIKey ?? string.Empty);
+        _aiApiKeys[OCRAIProvider.OpenAI] = !string.IsNullOrWhiteSpace(options.OCRAIOpenAIAPIKey)
+            ? options.OCRAIOpenAIAPIKey
+            : (aiOptions?.OpenAIAPIKey ?? string.Empty);
+        _aiApiKeys[OCRAIProvider.OpenRouter] = !string.IsNullOrWhiteSpace(options.OCRAIOpenRouterAPIKey)
+            ? options.OCRAIOpenRouterAPIKey
+            : (aiOptions?.OpenRouterAPIKey ?? string.Empty);
+        _aiApiKeys[OCRAIProvider.DeepSeek] = options.OCRAIDeepSeekAPIKey ?? string.Empty;
+        _aiApiKeys[OCRAIProvider.Zai] = options.OCRAIZaiAPIKey ?? string.Empty;
+
+        _aiModels[OCRAIProvider.Gemini] = ResolveModelId(OCRAIProvider.Gemini, options.OCRAIGeminiModel);
+        _aiModels[OCRAIProvider.OpenAI] = ResolveModelId(OCRAIProvider.OpenAI, options.OCRAIOpenAIModel);
+        _aiModels[OCRAIProvider.OpenRouter] = ResolveModelId(OCRAIProvider.OpenRouter, options.OCRAIOpenRouterModel);
+        _aiModels[OCRAIProvider.DeepSeek] = ResolveModelId(OCRAIProvider.DeepSeek, options.OCRAIDeepSeekModel);
+        _aiModels[OCRAIProvider.Zai] = ResolveModelId(OCRAIProvider.Zai, options.OCRAIZaiModel);
+
+        LoadAvailableAIModelsForCurrentProvider();
         ReplaceSourcePreview(sourceImageData);
     }
 
@@ -180,7 +275,15 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
     {
         if (_lastResult != null && !IsBusy)
         {
-            ResultText = GetResultText(_lastResult);
+            if (TranslateEnabled && _translationCache.TryGetValue(GetTranslationCacheKey(), out CachedTranslation? cached))
+            {
+                ResultText = OCRTranslationOverlayBuilder.BuildTextFromBlocks(
+                    cached.Blocks, cached.TranslatedSegments, SingleLine, SeparateParagraphs);
+            }
+            else if (!TranslateEnabled)
+            {
+                ResultText = GetResultText(_lastResult);
+            }
         }
 
         SaveOptions();
@@ -189,12 +292,83 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
     private string GetResultText(OCRResult result) => result.GetText(SingleLine, SeparateParagraphs);
 
     partial void OnAutoCopyChanged(bool value) => SaveOptions();
-    partial void OnCloseAfterOpeningServiceChanged(bool value) => SaveOptions();
-    partial void OnClosePreviousWindowChanged(bool value) => SaveOptions();
+    partial void OnOverlayTranslationOnImageChanged(bool value) => SaveOptions();
 
-    partial void OnSelectedServiceLinkChanged(OCRServiceLinkOption? value)
+    partial void OnTranslateEnabledChanged(bool value)
     {
         SaveOptions();
+        if (_lastResult == null || IsBusy)
+        {
+            return;
+        }
+
+        if (!value)
+        {
+            CancelTranslation();
+            ErrorMessage = string.Empty;
+            OnPropertyChanged(nameof(HasError));
+            ResultText = GetResultText(_lastResult);
+        }
+        else
+        {
+            _ = ApplyTranslationAsync(copyIfAutoCopy: false);
+        }
+    }
+
+    partial void OnSelectedProviderChanged(OCRTranslationProvider value)
+    {
+        IsAPIKeyVisible = false;
+        ModelRefreshStatus = string.Empty;
+        SaveOptions();
+        if (TranslateEnabled && !IsEditingTranslation && _lastResult != null && !IsBusy)
+        {
+            _ = ApplyTranslationAsync(copyIfAutoCopy: false);
+        }
+    }
+
+    partial void OnSelectedAIProviderOptionChanged(OCRAIProviderOption value)
+    {
+        if (value == null || _selectedAIProvider == value.Provider)
+        {
+            return;
+        }
+
+        _selectedAIProvider = value.Provider;
+        IsAPIKeyVisible = false;
+        ModelRefreshStatus = string.Empty;
+        OnPropertyChanged(nameof(ActiveAPIKey));
+        LoadAvailableAIModelsForCurrentProvider();
+        SaveOptions();
+
+        if (TranslateEnabled && !IsEditingTranslation && _lastResult != null && !IsBusy)
+        {
+            _ = ApplyTranslationAsync(copyIfAutoCopy: false);
+        }
+    }
+
+    partial void OnSelectedAIModelOptionChanged(OCRAIModelOption? value)
+    {
+        if (_isUpdatingModels || value == null)
+        {
+            return;
+        }
+
+        _aiModels[_selectedAIProvider] = value.Id;
+        SaveOptions();
+
+        if (TranslateEnabled && !IsEditingTranslation && _lastResult != null && !IsBusy)
+        {
+            _ = ApplyTranslationAsync(copyIfAutoCopy: false);
+        }
+    }
+
+    partial void OnSelectedTargetLanguageChanged(OCRTranslationLanguage value)
+    {
+        SaveOptions();
+        if (TranslateEnabled && !IsEditingTranslation && _lastResult != null && !IsBusy)
+        {
+            _ = ApplyTranslationAsync(copyIfAutoCopy: false);
+        }
     }
 
     partial void OnResultTextChanged(string value)
@@ -226,6 +400,35 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
     }
 
     [RelayCommand]
+    private async Task SearchImageWithGoogleLensAsync()
+    {
+        if (!CanSearchImage)
+        {
+            return;
+        }
+
+        byte[] data = _sourceImageData;
+        IsSearchingGoogleLens = true;
+        ErrorMessage = string.Empty;
+        OnPropertyChanged(nameof(HasError));
+
+        try
+        {
+            await Task.Run(() => OCRTranslationService.OpenImageInGoogleLens(data));
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = ex.Message;
+            OnPropertyChanged(nameof(HasError));
+            ToolsDiagnostics.ReportWarning(nameof(OCRViewModel), "Google Lens search failed.", ex);
+        }
+        finally
+        {
+            IsSearchingGoogleLens = false;
+        }
+    }
+
+    [RelayCommand]
     private async Task CopyAllAsync()
     {
         if (CanUseResult && CopyTextRequested != null)
@@ -235,82 +438,67 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
     }
 
     [RelayCommand]
-    private void OpenService()
+    private void EditTranslation()
     {
-        if (!CanUseResult || SelectedServiceLink == null)
+        IsAPIKeyVisible = false;
+        ModelRefreshStatus = string.Empty;
+        IsEditingTranslation = true;
+    }
+
+    [RelayCommand]
+    private void CloseTranslationEditor()
+    {
+        IsAPIKeyVisible = false;
+        ModelRefreshStatus = string.Empty;
+        IsEditingTranslation = false;
+        SaveOptions();
+        if (TranslateEnabled && _lastResult != null && !IsBusy)
+        {
+            _ = ApplyTranslationAsync(copyIfAutoCopy: false);
+        }
+    }
+
+    [RelayCommand]
+    private void ToggleAPIKeyVisibility()
+    {
+        IsAPIKeyVisible = !IsAPIKeyVisible;
+    }
+
+    [RelayCommand]
+    private async Task RefreshAIModelsAsync()
+    {
+        if (!CanRefreshModels)
         {
             return;
         }
 
-        string? url = SelectedServiceLink.GenerateLink(Result);
-        if (!string.IsNullOrWhiteSpace(url))
+        OCRAIProvider provider = _selectedAIProvider;
+        string apiKey = GetActiveAIKey(provider);
+
+        IsRefreshingModels = true;
+        ModelRefreshStatus = string.Empty;
+
+        try
         {
-            URLHelpers.OpenURL(url);
-            if (CloseAfterOpeningService)
+            IReadOnlyList<OCRAIModelOption> fetched = await OCRTranslationService.FetchAIModelsAsync(provider, apiKey);
+            _sessionAIModels[provider] = fetched;
+
+            if (_selectedAIProvider == provider)
             {
-                CloseRequested?.Invoke();
+                LoadAvailableAIModelsForCurrentProvider();
             }
         }
-    }
-
-    [RelayCommand]
-    private void EditServices()
-    {
-        EditingServiceLink = SelectedServiceLink ?? ServiceLinks.FirstOrDefault();
-        IsEditingServices = true;
-    }
-
-    [RelayCommand]
-    private void CloseServiceEditor()
-    {
-        IsEditingServices = false;
-        EditingServiceLink = null;
-        SaveOptions();
-    }
-
-    [RelayCommand]
-    private void NewService()
-    {
-        OCRServiceLinkOption service = new(Localization.Strings.OCRViewModel_New_service_name, "https://example.com/search?q={0}");
-        AddService(service);
-        EditingServiceLink = service;
-        SelectedServiceLink = service;
-        SaveOptions();
-    }
-
-    [RelayCommand]
-    private void RemoveService()
-    {
-        if (EditingServiceLink == null)
+        catch (Exception ex)
         {
-            return;
+            if (_selectedAIProvider == provider)
+            {
+                ModelRefreshStatus = ex.Message;
+            }
         }
-
-        int index = ServiceLinks.IndexOf(EditingServiceLink);
-        EditingServiceLink.PropertyChanged -= OnServicePropertyChanged;
-        ServiceLinks.Remove(EditingServiceLink);
-        EditingServiceLink = ServiceLinks.Count > 0 ? ServiceLinks[Math.Clamp(index - 1, 0, ServiceLinks.Count - 1)] : null;
-        SelectedServiceLink = EditingServiceLink;
-        NotifyServiceState();
-        SaveOptions();
-    }
-
-    [RelayCommand]
-    private void ResetServices()
-    {
-        foreach (OCRServiceLinkOption service in ServiceLinks)
+        finally
         {
-            service.PropertyChanged -= OnServicePropertyChanged;
+            IsRefreshingModels = false;
         }
-        ServiceLinks.Clear();
-        foreach (OCRServiceLinkOption service in OCROptions.DefaultServiceLinks)
-        {
-            AddService(service);
-        }
-        EditingServiceLink = ServiceLinks.FirstOrDefault();
-        SelectedServiceLink = EditingServiceLink;
-        NotifyServiceState();
-        SaveOptions();
     }
 
     private async Task RecognizeAsync()
@@ -320,12 +508,16 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
             return;
         }
 
+        CancelTranslation();
+        _translationCache.Clear();
+
         int version = ++_recognitionVersion;
         IsBusy = true;
         ErrorMessage = string.Empty;
         ResultText = string.Empty;
         _lastResult = null;
         TextRegions = null;
+        TranslatedOverlays = null;
         NoTextFound = false;
 
         try
@@ -337,7 +529,12 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
                 TextRegions = result.Regions;
                 NoTextFound = result.Regions.Count == 0;
                 ResultText = GetResultText(result);
-                if (AutoCopy && !string.IsNullOrWhiteSpace(ResultText) && CopyTextRequested != null)
+
+                if (TranslateEnabled && result.Regions.Count > 0)
+                {
+                    await ApplyTranslationAsync(copyIfAutoCopy: AutoCopy, expectedVersion: version);
+                }
+                else if (AutoCopy && !string.IsNullOrWhiteSpace(ResultText) && CopyTextRequested != null)
                 {
                     await CopyTextRequested(ResultText);
                 }
@@ -361,6 +558,236 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
         }
     }
 
+    private async Task ApplyTranslationAsync(bool copyIfAutoCopy, int? expectedVersion = null)
+    {
+        if (_lastResult == null || _lastResult.Regions.Count == 0)
+        {
+            return;
+        }
+
+        int version = expectedVersion ?? _recognitionVersion;
+        string cacheKey = GetTranslationCacheKey();
+
+        CancelTranslation();
+
+        if (_translationCache.TryGetValue(cacheKey, out CachedTranslation? cached))
+        {
+            TranslatedOverlays = cached.Overlays;
+            ResultText = OCRTranslationOverlayBuilder.BuildTextFromBlocks(
+                cached.Blocks, cached.TranslatedSegments, SingleLine, SeparateParagraphs);
+            if (copyIfAutoCopy && AutoCopy && !string.IsNullOrWhiteSpace(ResultText) && CopyTextRequested != null)
+            {
+                await CopyTextRequested(ResultText);
+            }
+            return;
+        }
+
+        CancellationTokenSource cts = new();
+        _translationCts = cts;
+        IsTranslating = true;
+        ErrorMessage = string.Empty;
+        OnPropertyChanged(nameof(HasError));
+
+        try
+        {
+            if (_sourceSkBitmap == null && _sourceImageData.Length > 0)
+            {
+                byte[] snapshot = _sourceImageData;
+                SKBitmap? decoded = await Task.Run(() => SKBitmap.Decode(snapshot), cts.Token);
+                if (cts.IsCancellationRequested || version != _recognitionVersion || !TranslateEnabled)
+                {
+                    decoded?.Dispose();
+                    return;
+                }
+                _sourceSkBitmap?.Dispose();
+                _sourceSkBitmap = decoded;
+            }
+
+            IReadOnlyList<OCRTranslationBlock> blocks = OCRTranslationOverlayBuilder.BuildBlocks(
+                _lastResult,
+                _sourceSkBitmap,
+                SelectedTargetLanguage.Code);
+            if (blocks.Count == 0)
+            {
+                return;
+            }
+
+            OCRTranslationRequest request = new(
+                SelectedProvider,
+                SelectedTargetLanguage.Code,
+                _deepLAPIKey,
+                _options.DeepLCustomURL,
+                _selectedAIProvider,
+                GetActiveAIKey(),
+                GetActiveAIModelId(),
+                _aiOptions);
+
+            IReadOnlyList<string> translatedSegments = await OCRTranslationService.TranslateBatchAsync(
+                [.. blocks.Select(b => b.OriginalText)],
+                request,
+                cts.Token);
+
+            if (cts.IsCancellationRequested || version != _recognitionVersion || !TranslateEnabled)
+            {
+                return;
+            }
+
+            List<OCRTranslatedOverlay> overlays = new(blocks.Count);
+            for (int i = 0; i < blocks.Count; i++)
+            {
+                OCRTranslationBlock b = blocks[i];
+                string translated = i < translatedSegments.Count ? translatedSegments[i] : b.OriginalText;
+                overlays.Add(new OCRTranslatedOverlay(
+                    b.Bounds,
+                    b.OriginalText,
+                    translated,
+                    b.BackgroundColor,
+                    b.ForegroundColor,
+                    b.BaseFontSize,
+                    b.Alignment,
+                    b.IsRightToLeft,
+                    b.IsBold,
+                    b.IsSingleLine,
+                    b.SafeLeft,
+                    b.SafeRight));
+            }
+
+            CachedTranslation entry = new(blocks, translatedSegments, overlays);
+            _translationCache[cacheKey] = entry;
+
+            TranslatedOverlays = entry.Overlays;
+            ResultText = OCRTranslationOverlayBuilder.BuildTextFromBlocks(
+                entry.Blocks, entry.TranslatedSegments, SingleLine, SeparateParagraphs);
+
+            if (copyIfAutoCopy && AutoCopy && !string.IsNullOrWhiteSpace(ResultText) && CopyTextRequested != null)
+            {
+                await CopyTextRequested(ResultText);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (!cts.IsCancellationRequested && version == _recognitionVersion)
+            {
+                ErrorMessage = ex.Message;
+                OnPropertyChanged(nameof(HasError));
+                ToolsDiagnostics.ReportWarning(nameof(OCRViewModel), "OCR translation failed.", ex);
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_translationCts, cts))
+            {
+                _translationCts = null;
+                IsTranslating = false;
+            }
+            cts.Dispose();
+        }
+    }
+
+    private string GetTranslationCacheKey()
+    {
+        string providerExtra = SelectedProvider switch
+        {
+            OCRTranslationProvider.DeepL => ComputeKeyFingerprint(_deepLAPIKey),
+            OCRTranslationProvider.AI => $"{_selectedAIProvider}|{GetActiveAIModelId()}|{ComputeKeyFingerprint(GetActiveAIKey())}",
+            _ => string.Empty
+        };
+
+        return $"{SelectedProvider}|{SelectedTargetLanguage.Code}|{providerExtra}";
+    }
+
+    private static string ComputeKeyFingerprint(string? key) =>
+        string.IsNullOrEmpty(key)
+            ? string.Empty
+            : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..16];
+
+    private OCRAIProviderOption ResolveAIProviderOption(OCRAIProvider provider)
+    {
+        foreach (OCRAIProviderOption option in AIProviders)
+        {
+            if (option.Provider == provider)
+            {
+                return option;
+            }
+        }
+
+        return AIProviders[0];
+    }
+
+    private string GetActiveAIKey(OCRAIProvider? provider = null) =>
+        _aiApiKeys.TryGetValue(provider ?? _selectedAIProvider, out string? key) ? key : string.Empty;
+
+    private string GetActiveAIModelId(OCRAIProvider? provider = null)
+    {
+        OCRAIProvider target = provider ?? _selectedAIProvider;
+        return _aiModels.TryGetValue(target, out string? model) && !string.IsNullOrWhiteSpace(model)
+            ? model
+            : OCRTranslationService.GetDefaultAIModelId(target);
+    }
+
+    private static string ResolveModelId(OCRAIProvider provider, string? saved) =>
+        string.IsNullOrWhiteSpace(saved) ? OCRTranslationService.GetDefaultAIModelId(provider) : saved.Trim();
+
+    private void LoadAvailableAIModelsForCurrentProvider()
+    {
+        _isUpdatingModels = true;
+        try
+        {
+            IReadOnlyList<OCRAIModelOption> source = _sessionAIModels.TryGetValue(_selectedAIProvider, out IReadOnlyList<OCRAIModelOption>? cached)
+                ? cached
+                : OCRTranslationService.GetDefaultAIModels(_selectedAIProvider);
+
+            string desiredId = GetActiveAIModelId(_selectedAIProvider);
+            AvailableAIModels.Clear();
+            OCRAIModelOption? matched = null;
+
+            foreach (OCRAIModelOption option in source)
+            {
+                AvailableAIModels.Add(option);
+                if (matched == null && string.Equals(option.Id, desiredId, StringComparison.OrdinalIgnoreCase))
+                {
+                    matched = option;
+                }
+            }
+
+            if (matched == null && !string.IsNullOrWhiteSpace(desiredId))
+            {
+                matched = new OCRAIModelOption(desiredId, desiredId);
+                AvailableAIModels.Add(matched);
+            }
+
+            SelectedAIModelOption = matched ?? AvailableAIModels.FirstOrDefault();
+            if (SelectedAIModelOption != null)
+            {
+                _aiModels[_selectedAIProvider] = SelectedAIModelOption.Id;
+            }
+        }
+        finally
+        {
+            _isUpdatingModels = false;
+        }
+    }
+
+    private void CancelTranslation()
+    {
+        CancellationTokenSource? cts = _translationCts;
+        _translationCts = null;
+        IsTranslating = false;
+        if (cts != null)
+        {
+            try
+            {
+                cts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+    }
+
     private async Task ReplaceSourceAsync(byte[]? imageData)
     {
         if (imageData is { Length: > 0 })
@@ -376,28 +803,23 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
         _options.SingleLine = SingleLine;
         _options.SeparateParagraphs = SeparateParagraphs;
         _options.AutoCopy = AutoCopy;
-        _options.CloseWindowAfterOpeningServiceLink = CloseAfterOpeningService;
-        _options.ClosePreviousWindow = ClosePreviousWindow;
-        _options.SelectedServiceLink = SelectedServiceLink == null ? 0 : Math.Max(0, ServiceLinks.IndexOf(SelectedServiceLink));
-        _options.ServiceLinks = ServiceLinks.ToList();
+        _options.AutoTranslate = TranslateEnabled;
+        _options.OverlayTranslationOnImage = OverlayTranslationOnImage;
+        _options.TranslationProvider = SelectedProvider;
+        _options.TranslationTargetLanguage = SelectedTargetLanguage.Code;
+        _options.DeepLAPIKey = _deepLAPIKey;
+        _options.TranslationAIProvider = _selectedAIProvider;
+        _options.OCRAIGeminiAPIKey = GetActiveAIKey(OCRAIProvider.Gemini);
+        _options.OCRAIOpenAIAPIKey = GetActiveAIKey(OCRAIProvider.OpenAI);
+        _options.OCRAIOpenRouterAPIKey = GetActiveAIKey(OCRAIProvider.OpenRouter);
+        _options.OCRAIDeepSeekAPIKey = GetActiveAIKey(OCRAIProvider.DeepSeek);
+        _options.OCRAIZaiAPIKey = GetActiveAIKey(OCRAIProvider.Zai);
+        _options.OCRAIGeminiModel = GetActiveAIModelId(OCRAIProvider.Gemini);
+        _options.OCRAIOpenAIModel = GetActiveAIModelId(OCRAIProvider.OpenAI);
+        _options.OCRAIOpenRouterModel = GetActiveAIModelId(OCRAIProvider.OpenRouter);
+        _options.OCRAIDeepSeekModel = GetActiveAIModelId(OCRAIProvider.DeepSeek);
+        _options.OCRAIZaiModel = GetActiveAIModelId(OCRAIProvider.Zai);
         _optionsChanged?.Invoke(_options);
-    }
-
-    private void AddService(OCRServiceLinkOption service)
-    {
-        service.PropertyChanged += OnServicePropertyChanged;
-        ServiceLinks.Add(service);
-        NotifyServiceState();
-    }
-
-    private void OnServicePropertyChanged(object? sender, PropertyChangedEventArgs e)
-    {
-        SaveOptions();
-    }
-
-    private void NotifyServiceState()
-    {
-        OnPropertyChanged(nameof(HasServices));
     }
 
     private void ReplaceSourcePreview(byte[] imageData)
@@ -408,6 +830,11 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
             Bitmap preview = new(stream);
             SourceImage?.Dispose();
             SourceImage = preview;
+
+            // Skia bitmap is decoded lazily off the UI thread only if translation overlays are needed.
+            _sourceSkBitmap?.Dispose();
+            _sourceSkBitmap = null;
+            OnPropertyChanged(nameof(CanSearchImage));
         }
         catch (Exception ex)
         {
@@ -418,10 +845,9 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
     public void Dispose()
     {
         ++_recognitionVersion;
+        CancelTranslation();
         SourceImage?.Dispose();
-        foreach (OCRServiceLinkOption service in ServiceLinks)
-        {
-            service.PropertyChanged -= OnServicePropertyChanged;
-        }
+        _sourceSkBitmap?.Dispose();
+        _sourceSkBitmap = null;
     }
 }

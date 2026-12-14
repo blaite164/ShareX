@@ -33,7 +33,7 @@ namespace ShareX.OCR;
 // Offline multilingual OCR combining PaddleOCR detection with specialized recognition packs:
 // East Slavic + English (eslav), European Latin (latin), CJK/diacritics (PP-OCRv6),
 // and lazy-loaded packs for Arabic, Korean, Devanagari, Thai, and Greek.
-public sealed class PaddleOCREngine : IDisposable
+public sealed partial class PaddleOCREngine : IDisposable
 {
     private static readonly string[] DetectionModelNames = ["PP-OCRv6_medium_det", "PP-OCRv6_small_det", "PP-OCRv6_tiny_det", "PP-OCRv5_mobile_det"];
     private static readonly string[] EslavModelNames = ["PP-OCRv5_eslav_rec"];
@@ -207,14 +207,28 @@ public sealed class PaddleOCREngine : IDisposable
         using SKBitmap padded = ImageTensor.PadEdge(work, EdgePadding);
         using SKImage paddedImage = SKImage.FromBitmap(padded);
 
-        List<SKPoint[]> boxes = _detector.Detect(paddedImage);
-        if (boxes.Count == 0)
+        List<DetectedTextBox> detected = _detector.DetectWithCurves(paddedImage, padded);
+        List<SKPoint[]> boxes;
+        List<SKBitmap?> preCropped;
+        if (detected.Count == 0)
         {
             float left = Math.Max(0, EdgePadding - 4);
             float top = Math.Max(0, EdgePadding - 4);
             float right = Math.Min(padded.Width, padded.Width - EdgePadding + 4);
             float bottom = Math.Min(padded.Height, padded.Height - EdgePadding + 4);
-            boxes.Add([new SKPoint(left, top), new SKPoint(right, top), new SKPoint(right, bottom), new SKPoint(left, bottom)]);
+            boxes = [[new SKPoint(left, top), new SKPoint(right, top), new SKPoint(right, bottom), new SKPoint(left, bottom)]];
+            preCropped = [null];
+        }
+        else
+        {
+            List<DetectedTextBox> split = SplitMergedColumnBoxes(paddedImage, detected);
+            boxes = new List<SKPoint[]>(split.Count);
+            preCropped = new List<SKBitmap?>(split.Count);
+            foreach (DetectedTextBox item in split)
+            {
+                boxes.Add(item.Box);
+                preCropped.Add(item.PreCropped);
+            }
         }
 
         SKBitmap[] crops = new SKBitmap[boxes.Count];
@@ -225,7 +239,18 @@ public sealed class PaddleOCREngine : IDisposable
         {
             for (int i = 0; i < boxes.Count; i++)
             {
-                crops[i] = TextRecognizer.CropBox(paddedImage, boxes[i], out isRotated[i], out angles[i]);
+                if (preCropped[i] is { } curvedCrop)
+                {
+                    crops[i] = curvedCrop;
+                    preCropped[i] = null;
+                    isRotated[i] = false;
+                    angles[i] = 0f;
+                }
+                else
+                {
+                    SKPoint[] cropBox = ComputePaddedCropBox(boxes, i, padded.Width, padded.Height);
+                    crops[i] = TextRecognizer.CropBox(paddedImage, cropBox, out isRotated[i], out angles[i]);
+                }
             }
 
             if (_eslavRecognizer != null)
@@ -237,6 +262,11 @@ public sealed class PaddleOCREngine : IDisposable
         }
         finally
         {
+            foreach (SKBitmap? extra in preCropped)
+            {
+                extra?.Dispose();
+            }
+
             foreach (SKBitmap? crop in crops)
             {
                 crop?.Dispose();
@@ -266,12 +296,26 @@ public sealed class PaddleOCREngine : IDisposable
 
             List<TextReplacement> reps = TextPostProcessor.FindMergedParenReplacements(crops[i], text, line.Spans, line.ActiveSteps);
             reps.AddRange(TextPostProcessor.FindZeroToOReplacements(crops[i], text, line.Spans, line.ActiveSteps));
+            foreach (TextReplacement rep in TextPostProcessor.FindHotkeyCaseReplacements(crops[i], text, line.Spans, line.ActiveSteps))
+            {
+                if (!OverlapsAny(rep, reps))
+                {
+                    reps.Add(rep);
+                }
+            }
+            foreach (TextReplacement rep in TextPostProcessor.FindCyrillicIReplacements(crops[i], text, line.Spans, line.ActiveSteps))
+            {
+                if (!OverlapsAny(rep, reps))
+                {
+                    reps.Add(rep);
+                }
+            }
             if (reps.Count > 0)
             {
                 text = TextPostProcessor.ApplyReplacements(text, reps);
             }
 
-            text = text.Trim();
+            text = TextPostProcessor.NormalizeEllipsisArtifacts(text).Trim();
             if (text.Length > 0 && line.Score >= minScore)
             {
                 regions.Add(new OCRTextRegion(UnmapBox(boxes[i], EdgePadding, scale, origWidth, origHeight), text, line.Score));
@@ -300,6 +344,9 @@ public sealed class PaddleOCREngine : IDisposable
         Array.Fill(bestPacks, "eslav");
 
         // Pass 2: European Latin & pure English / mixed-stray-Cyrillic hotkey lines.
+        bool hasReliableEslav = HasReliableText(eslavDetails);
+        bool greekEslav = PageHasMultiCharGreek(bestTexts, eslavDetails);
+        float medianReliableEslavHeight = GetMedianReliableCropHeight(crops, bestTexts, eslavDetails);
         TextRecognizer? latinRecognizer = GetOptionalRecognizer(_latinModelFolder, ref _latinRecognizer);
         Dictionary<int, List<TextReplacement>> wordReps = [];
 
@@ -309,6 +356,11 @@ public sealed class PaddleOCREngine : IDisposable
             for (int i = 0; i < eslavDetails.Length; i++)
             {
                 RecognizedLine det = eslavDetails[i];
+                if (IsLikelySmallSquareIcon(boxes[i], crops[i], det.Text, det.Text, det.Score, angles[i], hasReliableEslav, medianReliableEslavHeight, greekEslav))
+                {
+                    continue;
+                }
+
                 if ((det.Text.Length == 0 || !TextPostProcessor.HasCyrillic(det.Text)) ||
                     (det.Score < 0.90f && !TextPostProcessor.HasUniqueCyrillic(det.Text)) ||
                     TextPostProcessor.IsPredominantlyLatinWithStrayCyrillic(det.Text))
@@ -337,9 +389,14 @@ public sealed class PaddleOCREngine : IDisposable
                     bool predLatinStray = TextPostProcessor.IsPredominantlyLatinWithStrayCyrillic(curTxt);
                     bool latinCollapsedSpaces = !TextPostProcessor.HasLatinDiacritic(latLine.Text) &&
                         CollapsedSpaces(curTxt, latLine.Text, curScore, latLine.Score);
+                    bool latinCorrupted = TextPostProcessor.HasCorruptedLatinToken(latLine.Text);
+                    bool hasLatinizedCyr = ContainsLatinizedCyrillicToken(curTxt);
+                    bool rejectForCyrillicContext = (TextPostProcessor.HasCyrillic(curTxt) || hasLatinizedCyr) &&
+                        (latinCorrupted || latLine.Text.Length <= curTxt.Length - 3 || hasLatinizedCyr);
 
-                    if (!latinCollapsedSpaces &&
-                        ((!TextPostProcessor.HasCyrillic(curTxt) && latLine.Score >= curScore - 0.01f) ||
+                    if (!latinCollapsedSpaces && !rejectForCyrillicContext &&
+                        !(latinCorrupted && latLine.Score < curScore + 0.05f) &&
+                        ((!TextPostProcessor.HasCyrillic(curTxt) && (latLine.Score >= curScore - 0.01f || (TextPostProcessor.HasLatinDiacritic(latLine.Text) && latLine.Score >= curScore - 0.03f))) ||
                          (!hasUniqueCyr && latLine.Score > curScore + 0.04f) ||
                          (predLatinStray && !TextPostProcessor.HasCyrillic(latLine.Text) && latLine.Score >= curScore - 0.03f)))
                     {
@@ -353,11 +410,26 @@ public sealed class PaddleOCREngine : IDisposable
             wordReps = CollectMixedLatinReplacements(latinRecognizer, crops, bestPacks, eslavDetails);
         }
 
-        // Pass 3 & 4: Mixed-line Latin word/path replacements and geometric paren / 0-vs-O fixes.
+        // Pass 3 & 4: Mixed-line ink-gap recovery, token/span refinement, word/path fixes, and paren/0-vs-O fixes.
+        bool[] hadRecoveredGap = new bool[crops.Length];
+        Dictionary<int, List<TextReplacement>> mixedReps = CollectMixedAndGapReplacements(
+            crops, isRotated, bestPacks, bestDetails, latinRecognizer, hadRecoveredGap);
+
         for (int i = 0; i < crops.Length; i++)
         {
             RecognizedLine det = bestDetails[i];
-            List<TextReplacement> mergedReps = wordReps.TryGetValue(i, out List<TextReplacement>? wr) ? [.. wr] : [];
+            List<TextReplacement> mergedReps = mixedReps.TryGetValue(i, out List<TextReplacement>? mr) ? [.. mr] : [];
+
+            if (wordReps.TryGetValue(i, out List<TextReplacement>? wr))
+            {
+                foreach (TextReplacement rep in wr)
+                {
+                    if (!OverlapsAny(rep, mergedReps))
+                    {
+                        mergedReps.Add(rep);
+                    }
+                }
+            }
 
             foreach (TextReplacement rep in TextPostProcessor.FindMergedParenReplacements(crops[i], det.Text, det.Spans, det.ActiveSteps))
             {
@@ -375,13 +447,32 @@ public sealed class PaddleOCREngine : IDisposable
                 }
             }
 
+            foreach (TextReplacement rep in TextPostProcessor.FindHotkeyCaseReplacements(crops[i], det.Text, det.Spans, det.ActiveSteps))
+            {
+                if (!OverlapsAny(rep, mergedReps))
+                {
+                    mergedReps.Add(rep);
+                }
+            }
+
+            foreach (TextReplacement rep in TextPostProcessor.FindCyrillicIReplacements(crops[i], det.Text, det.Spans, det.ActiveSteps))
+            {
+                if (!OverlapsAny(rep, mergedReps))
+                {
+                    mergedReps.Add(rep);
+                }
+            }
+
             if (mergedReps.Count > 0)
             {
                 bestTexts[i] = TextPostProcessor.ApplyReplacements(bestTexts[i], mergedReps);
             }
         }
 
-        // Pass 5: Lazy PP-OCRv6_small_rec for CJK + high-accuracy European Latin diacritics (e.g. Polish/Czech/Turkish).
+        // Pass 5: Lazy PP-OCRv6_small_rec fallback for CJK and unresolved low-confidence lines.
+        bool hasReliableAfterLatin = HasReliableText(bestTexts, bestDetails);
+        bool greekAfterLatin = PageHasMultiCharGreek(bestTexts, bestDetails);
+        float medianReliableAfterLatinHeight = GetMedianReliableCropHeight(crops, bestTexts, bestDetails);
         if (_cjkModelFolder != null)
         {
             List<int> v6Indices = [];
@@ -390,15 +481,14 @@ public sealed class PaddleOCREngine : IDisposable
                 string txt = bestTexts[i];
                 float score = bestDetails[i].Score;
                 float aspect = crops[i].Width / Math.Max(1f, crops[i].Height);
-                bool hasLargeGap = HasLargeCtcGap(eslavDetails[i]);
-                bool isSquareCopyrightIcon = txt.Length == 1 && txt[0] is '©' or '®' or '℗' && aspect is >= 0.65f and <= 1.55f;
-                bool needsDiacriticUpgrade = txt.Length > 0 && !isSquareCopyrightIcon && !TextPostProcessor.HasCyrillic(txt) &&
-                    (TextPostProcessor.HasLatinDiacritic(txt) || score < 0.96f);
+                bool hasLargeGap = !hadRecoveredGap[i] && HasLargeCtcGap(eslavDetails[i]);
+                if (IsLikelySmallSquareIcon(boxes[i], crops[i], txt, eslavDetails[i].Text, score, angles[i], hasReliableAfterLatin, medianReliableAfterLatinHeight, greekAfterLatin))
+                {
+                    continue;
+                }
 
-                if (!isSquareCopyrightIcon &&
-                    (txt.Length == 0 || score < 0.82f || hasLargeGap ||
-                     (txt.Length <= 2 && aspect >= 2.2f && score < 0.94f) ||
-                     needsDiacriticUpgrade))
+                if (txt.Length == 0 || score < 0.82f || hasLargeGap ||
+                    (txt.Length <= 2 && aspect >= 2.2f && score < 0.94f))
                 {
                     v6Indices.Add(i);
                 }
@@ -478,13 +568,16 @@ public sealed class PaddleOCREngine : IDisposable
             string txt = bestTexts[i];
             float score = bestDetails[i].Score;
             float aspect = crops[i].Width / Math.Max(1f, crops[i].Height);
-            bool isSquareCopyrightIcon = txt.Length == 1 && txt[0] is '©' or '®' or '℗' && aspect is >= 0.65f and <= 1.55f;
+            if (IsLikelySmallSquareIcon(boxes[i], crops[i], txt, eslavDetails[i].Text, score, angles[i], hasReliableAfterLatin, medianReliableAfterLatinHeight, greekAfterLatin))
+            {
+                continue;
+            }
+
             bool resolvedKnownScript = TextPostProcessor.HasCjk(txt) ||
                 TextPostProcessor.HasUniqueCyrillic(txt) ||
-                bestPacks[i] == "greek" ||
-                isSquareCopyrightIcon;
+                bestPacks[i] == "greek";
 
-            if (!resolvedKnownScript &&
+            if (!resolvedKnownScript && !hadRecoveredGap[i] &&
                 (txt.Length == 0 ||
                  score < 0.85f ||
                  HasLargeCtcGap(eslavDetails[i]) ||
@@ -538,18 +631,12 @@ public sealed class PaddleOCREngine : IDisposable
                 bestTexts[i] = TextPostProcessor.RepairMixedScriptHomoglyphs(bestTexts[i]);
                 bestTexts[i] = TextPostProcessor.RepairStandaloneCyrillicConnectors(bestTexts[i]);
             }
-            bestTexts[i] = bestTexts[i].Trim();
+            bestTexts[i] = TextPostProcessor.NormalizeEllipsisArtifacts(bestTexts[i]).Trim();
         }
 
-        bool hasReliableBox = false;
-        for (int i = 0; i < bestTexts.Length; i++)
-        {
-            if (bestDetails[i].Score >= 0.85f && bestTexts[i].Length >= 4)
-            {
-                hasReliableBox = true;
-                break;
-            }
-        }
+        bool hasReliableBox = HasReliableText(bestTexts, bestDetails);
+        bool pageHasMultiCharGreek = PageHasMultiCharGreek(bestTexts, bestDetails);
+        float medianReliableHeight = GetMedianReliableCropHeight(crops, bestTexts, bestDetails);
 
         List<OCRTextRegion> regions = [];
         for (int i = 0; i < boxes.Count; i++)
@@ -562,11 +649,8 @@ public sealed class PaddleOCREngine : IDisposable
             }
 
             int cropH = crops[i].Height;
-            float aspect = crops[i].Width / Math.Max(1f, cropH);
-
-            // Standalone 1-character copyright marks (or UI icons that eslav left empty) inside square boxes are circular icons.
-            if (hasReliableBox && text.Length == 1 && aspect is >= 0.65f and <= 1.55f &&
-                (text[0] is '©' or '®' or '℗' || (text[0] is '0' or 'O' or 'o' && eslavDetails[i].Text.Length == 0)))
+            if (IsLikelySmallSquareIcon(boxes[i], crops[i], text, eslavDetails[i].Text, score, angles[i], hasReliableBox, medianReliableHeight, pageHasMultiCharGreek) ||
+                IsVisualRowIcon(boxes, crops, bestTexts, bestDetails, i, hasReliableBox, medianReliableHeight))
             {
                 continue;
             }
@@ -677,6 +761,12 @@ public sealed class PaddleOCREngine : IDisposable
 
                 if (flipped.Text.Length > 0 && (flipped.Score > orig.Score + 0.03f || orig.Text.Length == 0))
                 {
+                    float aspect = crops[idx].Width / Math.Max(1f, crops[idx].Height);
+                    if (aspect >= 3.0f && flipped.Text.Count(char.IsLetterOrDigit) < 2)
+                    {
+                        continue;
+                    }
+
                     crops[idx].Dispose();
                     crops[idx] = flippedCrops[k];
                     flippedCrops[k] = null!;
@@ -689,170 +779,6 @@ public sealed class PaddleOCREngine : IDisposable
             foreach (SKBitmap? fc in flippedCrops)
             {
                 fc?.Dispose();
-            }
-        }
-    }
-
-    private readonly record struct MixedRefinementTask(bool IsPath, int LineIndex, int Start, int End, string OriginalWord, SKBitmap Crop);
-
-    private static Dictionary<int, List<TextReplacement>> CollectMixedLatinReplacements(
-        TextRecognizer latinRecognizer,
-        SKBitmap[] crops,
-        string[] bestPacks,
-        RecognizedLine[] eslavDetails)
-    {
-        List<MixedRefinementTask> tasks = [];
-
-        try
-        {
-            for (int lineI = 0; lineI < crops.Length; lineI++)
-            {
-                if (bestPacks[lineI] != "eslav")
-                {
-                    continue;
-                }
-
-                RecognizedLine detail = eslavDetails[lineI];
-                string txt = detail.Text;
-                if (txt.Length == 0 || detail.Spans.Length != txt.Length)
-                {
-                    continue;
-                }
-
-                SKBitmap crop = crops[lineI];
-                int cropW = crop.Width;
-                if (cropW < 16)
-                {
-                    continue;
-                }
-
-                int padPx = Math.Max(8, (int)Math.Round(crop.Height * 0.22));
-                List<(int Start, int End)> coveredSpans = [];
-
-                foreach (Match m in TextPostProcessor.NonWhitespaceRegex().Matches(txt))
-                {
-                    string rawTok = m.Value;
-                    string trimmedStart = rawTok.TrimStart(',', '.', ';', '!', '?', '"', '\'', '«', '»');
-                    string trimmedBoth = trimmedStart.TrimEnd(',', '.', ';', '!', '?', '"', '\'', '«', '»');
-                    int lTrim = rawTok.Length - trimmedStart.Length;
-                    int coreS = m.Index + lTrim;
-                    int coreE = coreS + trimmedBoth.Length;
-                    if (coreE <= coreS)
-                    {
-                        continue;
-                    }
-
-                    string coreTok = txt[coreS..coreE];
-                    if (coreTok.Length < 5)
-                    {
-                        continue;
-                    }
-
-                    bool hasPathSep = coreTok.Contains('\\') ||
-                        coreTok.Contains(":/", StringComparison.Ordinal) ||
-                        (coreTok.Contains(':') && (coreTok.Contains('\\') || coreTok.Contains('/') || coreTok.Contains('[') || coreTok.Contains(']') || coreTok.Contains('|')));
-                    if (!hasPathSep)
-                    {
-                        continue;
-                    }
-
-                    if (!TextPostProcessor.HasUniqueLatin(coreTok) || TextPostProcessor.HasUniqueCyrillic(coreTok))
-                    {
-                        continue;
-                    }
-
-                    bool needsPathRefine = TextPostProcessor.HasCyrillic(coreTok) ||
-                        ((coreTok.Contains('[') || coreTok.Contains(']') || coreTok.Contains('|')) && (coreTok.Contains('\\') || coreTok.Contains(':')));
-                    if (!needsPathRefine)
-                    {
-                        continue;
-                    }
-
-                    int tS = detail.Spans[coreS].Start;
-                    int tE = detail.Spans[coreE - 1].End;
-                    int wx1 = Math.Max(0, (int)Math.Round((tS / detail.ActiveSteps) * cropW) - padPx);
-                    int wx2 = Math.Min(cropW, (int)Math.Round((tE / detail.ActiveSteps) * cropW) + padPx);
-                    if (wx2 - wx1 >= 8)
-                    {
-                        tasks.Add(new MixedRefinementTask(true, lineI, coreS, coreE, coreTok, ImageTensor.CropHorizontal(crop, wx1, wx2)));
-                        coveredSpans.Add((coreS, coreE));
-                    }
-                }
-
-                foreach (Match m in TextPostProcessor.WordSpanRegex().Matches(txt))
-                {
-                    int mStart = m.Index;
-                    int mEnd = m.Index + m.Length;
-                    if (coveredSpans.Any(cs => mStart < cs.End && cs.Start < mEnd))
-                    {
-                        continue;
-                    }
-
-                    string wtxt = m.Value;
-                    if (!TextPostProcessor.HasLatin(wtxt) || !TextPostProcessor.HasCyrillic(wtxt) || !TextPostProcessor.HasUniqueLatin(wtxt))
-                    {
-                        continue;
-                    }
-
-                    if (TextPostProcessor.AllCyrillicAreLookalikes(wtxt))
-                    {
-                        continue;
-                    }
-
-                    int tS = detail.Spans[mStart].Start;
-                    int tE = detail.Spans[mEnd - 1].End;
-                    int wx1 = Math.Max(0, (int)Math.Round((tS / detail.ActiveSteps) * cropW) - padPx);
-                    int wx2 = Math.Min(cropW, (int)Math.Round((tE / detail.ActiveSteps) * cropW) + padPx);
-                    if (wx2 - wx1 >= 8)
-                    {
-                        tasks.Add(new MixedRefinementTask(false, lineI, mStart, mEnd, wtxt, ImageTensor.CropHorizontal(crop, wx1, wx2)));
-                    }
-                }
-            }
-
-            if (tasks.Count == 0)
-            {
-                return [];
-            }
-
-            SKBitmap[] taskCrops = [.. tasks.Select(t => t.Crop)];
-            RecognizedLine[] latResults = latinRecognizer.RecognizeCrops(taskCrops);
-            Dictionary<int, List<TextReplacement>> byLine = [];
-
-            for (int i = 0; i < tasks.Count; i++)
-            {
-                MixedRefinementTask task = tasks[i];
-                RecognizedLine latRes = latResults[i];
-
-                if (task.IsPath)
-                {
-                    string cleanPath = TextPostProcessor.ExtractRefinedPathToken(latRes.Text, task.OriginalWord);
-                    if (cleanPath.Length > 0 && latRes.Score >= 0.90f)
-                    {
-                        AddReplacement(byLine, task.LineIndex, new TextReplacement(task.Start, task.End, cleanPath));
-                    }
-                    continue;
-                }
-
-                string cleanLat = TextPostProcessor.ExtractRefinedLatinWord(latRes.Text, task.OriginalWord);
-                if (cleanLat.Length > 0 && latRes.Score >= 0.85f && !TextPostProcessor.HasCyrillic(cleanLat))
-                {
-                    string aligned = TextPostProcessor.AlignRefinedLatinReplacement(task.OriginalWord, cleanLat);
-                    int compactLen = aligned.Replace(" ", string.Empty).Length;
-                    if (Math.Abs(compactLen - task.OriginalWord.Length) <= Math.Max(2, task.OriginalWord.Length / 2))
-                    {
-                        AddReplacement(byLine, task.LineIndex, new TextReplacement(task.Start, task.End, aligned));
-                    }
-                }
-            }
-
-            return byLine;
-        }
-        finally
-        {
-            foreach (MixedRefinementTask task in tasks)
-            {
-                task.Crop.Dispose();
             }
         }
     }
@@ -903,6 +829,75 @@ public sealed class PaddleOCREngine : IDisposable
         }
 
         return false;
+    }
+
+    private static SKPoint[] ComputePaddedCropBox(IReadOnlyList<SKPoint[]> boxes, int index, int imageWidth, int imageHeight)
+    {
+        SKPoint[] box = boxes[index];
+        SKPoint xEdge = box[1] - box[0];
+        float width = Math.Max(xEdge.Length, SKPoint.Distance(box[3], box[2]));
+        float height = Math.Max(SKPoint.Distance(box[0], box[3]), SKPoint.Distance(box[1], box[2]));
+        if (width < 4f || height < 4f || height / width >= 1.5f || width / height <= 1.65f)
+        {
+            return box;
+        }
+
+        float angleDeg = MathF.Atan2(xEdge.Y, xEdge.X) * (180f / MathF.PI);
+        if (MathF.Abs(angleDeg) >= 4f)
+        {
+            return box;
+        }
+
+        SKRect bounds = Geometry.GetBounds(box);
+        float desiredPad = Math.Clamp(height * 0.24f, 3f, 6f);
+        float leftPad = desiredPad;
+        float rightPad = desiredPad;
+
+        for (int j = 0; j < boxes.Count; j++)
+        {
+            if (j == index)
+            {
+                continue;
+            }
+
+            SKRect other = Geometry.GetBounds(boxes[j]);
+            float overlapV = Math.Min(bounds.Bottom, other.Bottom) - Math.Max(bounds.Top, other.Top);
+            float minH = Math.Max(1f, Math.Min(bounds.Height, other.Height));
+            if (overlapV < minH * 0.30f)
+            {
+                continue;
+            }
+
+            if (other.Right <= bounds.Left + 2f)
+            {
+                float gap = Math.Max(0f, bounds.Left - other.Right);
+                leftPad = Math.Min(leftPad, gap * 0.45f);
+            }
+            else if (other.Left >= bounds.Right - 2f)
+            {
+                float gap = Math.Max(0f, other.Left - bounds.Right);
+                rightPad = Math.Min(rightPad, gap * 0.45f);
+            }
+        }
+
+        if (leftPad < 0.5f && rightPad < 0.5f)
+        {
+            return box;
+        }
+
+        float len = Math.Max(1f, xEdge.Length);
+        SKPoint dir = new(xEdge.X / len, xEdge.Y / len);
+
+        static SKPoint ClampPoint(SKPoint p, int maxW, int maxH) =>
+            new(Math.Clamp(p.X, 0f, maxW - 1), Math.Clamp(p.Y, 0f, maxH - 1));
+
+        return
+        [
+            ClampPoint(new SKPoint(box[0].X - (dir.X * leftPad), box[0].Y - (dir.Y * leftPad)), imageWidth, imageHeight),
+            ClampPoint(new SKPoint(box[1].X + (dir.X * rightPad), box[1].Y + (dir.Y * rightPad)), imageWidth, imageHeight),
+            ClampPoint(new SKPoint(box[2].X + (dir.X * rightPad), box[2].Y + (dir.Y * rightPad)), imageWidth, imageHeight),
+            ClampPoint(new SKPoint(box[3].X - (dir.X * leftPad), box[3].Y - (dir.Y * leftPad)), imageWidth, imageHeight)
+        ];
     }
 
     private static SKPoint[] UnmapBox(SKPoint[] box, int pad, float scale, int origWidth, int origHeight)

@@ -2528,9 +2528,6 @@
   <data name="TaskSettingsWindow_Close" xml:space="preserve">
     <value>Закрити</value>
   </data>
-  <data name="TaskSettingsWindow_CloseOCRWindowAfterOpeningServiceLink" xml:space="preserve">
-    <value>Закривати вікно OCR після відкриття посилання служби</value>
-  </data>
   <data name="TaskSettingsWindow_ClosePreviousOCRWindow" xml:space="preserve">
     <value>Закривати попереднє вікно OCR при новому розпізнаванні</value>
   </data>

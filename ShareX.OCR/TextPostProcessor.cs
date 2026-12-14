@@ -44,13 +44,10 @@ internal static partial class TextPostProcessor
 
     private static readonly Dictionary<char, char> CyrToLat = LatToCyr.ToDictionary(kv => kv.Value, kv => kv.Key);
 
-    private static readonly int[] NeighborDx = [-1, 0, 1, -1, 1, -1, 0, 1];
-    private static readonly int[] NeighborDy = [-1, -1, -1, 0, 0, 1, 1, 1];
-
-    [GeneratedRegex(@"[A-Za-z\u00C0-\u024F\u0400-\u04FF]+")]
+    [GeneratedRegex(@"[A-Za-z\u00C0-\u024F\u1E00-\u1EFF\u0400-\u04FF]+")]
     internal static partial Regex WordSpanRegex();
 
-    [GeneratedRegex(@"[A-Za-z\u00C0-\u024F\u0400-\u04FF0-9]+")]
+    [GeneratedRegex(@"[A-Za-z\u00C0-\u024F\u1E00-\u1EFF\u0400-\u04FF0-9]+")]
     private static partial Regex HomoglyphSpanRegex();
 
     [GeneratedRegex(@"\S+")]
@@ -62,11 +59,21 @@ internal static partial class TextPostProcessor
     [GeneratedRegex(@":\s+([\\/])")]
     private static partial Regex PathColonSpaceRegex();
 
+    [GeneratedRegex(@"\.+\u2026|\u2026\.+")]
+    private static partial Regex MixedEllipsisRegex();
+
+    [GeneratedRegex(@"(?<=[\p{L}\p{Nd}\)\]""'»”’])\.{4}(?=\s|$)")]
+    private static partial Regex FourDotEllipsisRegex();
+
+    [GeneratedRegex(@"(?<=[\p{L}\p{Nd}\)\]""'»”’])\.\.(?=$)")]
+    private static partial Regex TrailingTwoDotEllipsisRegex();
+
     public static bool IsCyrillic(char ch) => ch is >= '\u0400' and <= '\u04FF';
 
-    public static bool IsLatin(char ch) => ch is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or (>= '\u00C0' and <= '\u024F');
+    public static bool IsLatin(char ch) =>
+        ch is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or (>= '\u00C0' and <= '\u024F') or (>= '\u1E00' and <= '\u1EFF');
 
-    public static bool IsLatinDiacritic(char ch) => ch is >= '\u00C0' and <= '\u024F';
+    public static bool IsLatinDiacritic(char ch) => ch is (>= '\u00C0' and <= '\u024F') or (>= '\u1E00' and <= '\u1EFF');
 
     public static bool IsCjk(char ch) =>
         ch is (>= '\u3040' and <= '\u30FF') or (>= '\u3400' and <= '\u4DBF') or (>= '\u4E00' and <= '\u9FFF') or (>= '\uAC00' and <= '\uD7AF');
@@ -102,6 +109,90 @@ internal static partial class TextPostProcessor
 
     public static bool HasGreek(string text) => text.Any(IsGreek);
 
+    public static int CountLatinDiacritics(string text)
+    {
+        int count = 0;
+        foreach (char ch in text)
+        {
+            if (IsLatinDiacritic(ch))
+            {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    public static bool ContainsDigitInsideLetters(string token)
+    {
+        for (int i = 1; i < token.Length - 1; i++)
+        {
+            if (char.IsDigit(token[i]) && char.IsLetter(token[i - 1]) && char.IsLetter(token[i + 1]))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Detects garbled Latin/Cyrillic substitutions such as Greek letters mixed with Latin or digits inside words.
+    public static bool HasCorruptedLatinToken(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return false;
+        }
+
+        foreach (Match m in NonWhitespaceRegex().Matches(text))
+        {
+            string tok = m.Value;
+            bool hasLat = false;
+            bool hasGreek = false;
+
+            foreach (char ch in tok)
+            {
+                if (IsLatin(ch))
+                {
+                    hasLat = true;
+                }
+                else if (IsGreek(ch))
+                {
+                    hasGreek = true;
+                }
+            }
+
+            if ((hasGreek && hasLat) || ContainsDigitInsideLetters(tok))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Detects Cyrillic words misread in Latin characters by eslav/latin models (e.g. "icnancbka", "pymyncbka").
+    public static bool LooksLikeLatinizedCyrillic(string token)
+    {
+        if (string.IsNullOrEmpty(token) || token.Length < 4)
+        {
+            return false;
+        }
+
+        string lower = MapCyrToLat(token).ToLowerInvariant()
+            .Replace('к', 'k')
+            .Replace('н', 'h')
+            .Replace('т', 't')
+            .Replace('м', 'm');
+        if (ContainsDigitInsideLetters(lower) && (lower.Contains("bka", StringComparison.Ordinal) || lower.Contains("ck", StringComparison.Ordinal)))
+        {
+            return true;
+        }
+
+        return lower.Contains("cbk", StringComparison.Ordinal) ||
+            lower.Contains("hcbk", StringComparison.Ordinal) ||
+            lower.EndsWith("bka", StringComparison.Ordinal) ||
+            lower.EndsWith("bko", StringComparison.Ordinal);
+    }
+
     public static bool IsPredominantlyLatinWithStrayCyrillic(string text)
     {
         int latinCount = 0;
@@ -127,7 +218,8 @@ internal static partial class TextPostProcessor
         return latinCount >= 3 && uniqueLatinCount >= 2 && cyrillicCount is >= 1 and <= 2 && (cyrillicCount * 3) < latinCount;
     }
 
-    // Converts visual left-to-right RTL OCR output to logical Unicode order while keeping embedded LTR runs forward.
+    // Converts visual left-to-right RTL OCR output to logical Unicode order while keeping embedded LTR runs forward
+    // and mirroring directional paired brackets.
     public static string ReverseVisualRtlToLogical(string text)
     {
         if (string.IsNullOrEmpty(text) || !HasArabic(text))
@@ -137,6 +229,24 @@ internal static partial class TextPostProcessor
 
         char[] chars = text.ToCharArray();
         Array.Reverse(chars);
+        for (int i = 0; i < chars.Length; i++)
+        {
+            chars[i] = chars[i] switch
+            {
+                '(' => ')',
+                ')' => '(',
+                '[' => ']',
+                ']' => '[',
+                '{' => '}',
+                '}' => '{',
+                '<' => '>',
+                '>' => '<',
+                '«' => '»',
+                '»' => '«',
+                _ => chars[i]
+            };
+        }
+
         string reversed = new(chars);
 
         return Regex.Replace(reversed, @"[A-Za-z0-9]+(?:[./:-][A-Za-z0-9]+)*", match =>
@@ -145,6 +255,37 @@ internal static partial class TextPostProcessor
             Array.Reverse(run);
             return new string(run);
         });
+    }
+
+    // Normalizes CTC double-emitted ellipsis artifacts (e.g. ".…", "….", "област....") to clean "...".
+    public static string NormalizeEllipsisArtifacts(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return text;
+        }
+
+        string result = text;
+        if (result.Contains('\u2026'))
+        {
+            result = MixedEllipsisRegex().Replace(result, "...");
+            if (!HasCjk(result))
+            {
+                result = result.Replace("\u2026", "...");
+            }
+        }
+
+        if (result.Contains("....", StringComparison.Ordinal))
+        {
+            result = FourDotEllipsisRegex().Replace(result, "...");
+        }
+
+        if (result.EndsWith("..", StringComparison.Ordinal) && !result.EndsWith("...", StringComparison.Ordinal))
+        {
+            result = TrailingTwoDotEllipsisRegex().Replace(result, "...");
+        }
+
+        return result;
     }
 
     public static bool HasUniqueCyrillic(string text) => text.Any(ch => IsCyrillic(ch) && !CyrToLat.ContainsKey(ch));
@@ -509,296 +650,6 @@ internal static partial class TextPostProcessor
         return bestRatio >= 0.65 ? bestTok : string.Empty;
     }
 
-    public static List<TextReplacement> FindMergedParenReplacements(
-        SKBitmap crop,
-        string text,
-        (int Start, int End)[] spans,
-        float activeSteps)
-    {
-        if (string.IsNullOrEmpty(text) || (!text.Contains('(') && !text.Contains(')')) || spans.Length != text.Length)
-        {
-            return [];
-        }
-
-        if (crop.Width < 8 || crop.Height < 6)
-        {
-            return [];
-        }
-
-        if (!TryComputeForeground(crop, 0.34f, out bool[] fgBin, out int width, out int height))
-        {
-            return [];
-        }
-
-        int y0 = -1;
-        int y1 = -1;
-        for (int y = 0; y < height; y++)
-        {
-            int rowOffset = y * width;
-            for (int x = 0; x < width; x++)
-            {
-                if (fgBin[rowOffset + x])
-                {
-                    if (y0 < 0)
-                    {
-                        y0 = y;
-                    }
-                    y1 = y + 1;
-                    break;
-                }
-            }
-        }
-
-        if (y0 < 0)
-        {
-            return [];
-        }
-
-        int bandH = Math.Max(4, y1 - y0);
-        float pxPerT = width / Math.Max(1f, activeSteps);
-        List<TextReplacement> reps = [];
-
-        int i = 0;
-        while (i < text.Length)
-        {
-            char c = text[i];
-            if (c != '(' && c != ')')
-            {
-                i++;
-                continue;
-            }
-
-            int j = i + 1;
-            while (j < text.Length && text[j] == c)
-            {
-                j++;
-            }
-
-            int countCtc = j - i;
-            int ts = spans[i].Start;
-            int te = spans[j - 1].End;
-            int spanLen = te - ts;
-            if (spanLen < Math.Max(3, (2 * countCtc) + 1))
-            {
-                i = j;
-                continue;
-            }
-
-            int prevTe = i > 0 ? spans[i - 1].End : 0;
-            float nextTs = j < text.Length ? spans[j].Start : activeSteps;
-            bool hasLeftNeighbor = i > 0 && text[i - 1] != ' ';
-            bool hasRightNeighbor = j < text.Length && text[j] != ' ';
-            int padPx = Math.Max(2, (int)Math.Round(bandH * 0.25));
-            int leftPx = Math.Max(0, (int)Math.Round(ts * pxPerT) - padPx);
-            int rightPx = Math.Min(width, (int)Math.Round(te * pxPerT) + padPx);
-
-            if (hasLeftNeighbor)
-            {
-                int midL = (int)Math.Round((prevTe + ts) * 0.5f * pxPerT);
-                leftPx = Math.Max(leftPx, midL - 1);
-            }
-
-            if (hasRightNeighbor)
-            {
-                int midR = (int)Math.Round((te + nextTs) * 0.5f * pxPerT);
-                rightPx = Math.Min(rightPx, midR + 2);
-            }
-
-            int subW = rightPx - leftPx;
-            if (subW < 4)
-            {
-                i = j;
-                continue;
-            }
-
-            int subH = y1 - y0;
-            bool[] subMask = new bool[subW * subH];
-            for (int y = 0; y < subH; y++)
-            {
-                Array.Copy(fgBin, ((y0 + y) * width) + leftPx, subMask, y * subW, subW);
-            }
-
-            List<ComponentInfo> components = LabelComponents(subMask, subW, subH, out int[] labels);
-            List<(int H, int W)> candCcs = [];
-
-            foreach (ComponentInfo cc in components)
-            {
-                if (cc.Height < Math.Max(6, (int)Math.Round(bandH * 0.62)))
-                {
-                    continue;
-                }
-
-                if (hasLeftNeighbor && cc.X0 == 0 && cc.Width <= 2)
-                {
-                    continue;
-                }
-
-                if (hasRightNeighbor && cc.X1 == subW - 1 && cc.Width <= 2)
-                {
-                    continue;
-                }
-
-                if (IsParenGlyphMask(labels, subW, cc, c))
-                {
-                    candCcs.Add((cc.Height, cc.Width));
-                }
-            }
-
-            if (candCcs.Count > countCtc)
-            {
-                int maxH = candCcs.Max(cc => cc.H);
-                int[] refWs = [.. candCcs.Where(cc => cc.H >= maxH - 3).Select(cc => cc.W).OrderBy(w => w)];
-                int medW = refWs.Length > 0 ? refWs[refWs.Length / 2] : 4;
-                int hTol = Math.Max(3, (int)Math.Round(maxH * 0.15));
-                int wTol = Math.Max(2, (int)Math.Round(medW * 0.45));
-                int consistentCount = candCcs.Count(cc => cc.H >= maxH - hTol && Math.Abs(cc.W - medW) <= wTol);
-
-                if (consistentCount > countCtc)
-                {
-                    int validCount = Math.Min(countCtc + 2, consistentCount);
-                    reps.Add(new TextReplacement(i, j, new string(c, validCount)));
-                }
-            }
-
-            i = j;
-        }
-
-        return reps;
-    }
-
-    public static List<TextReplacement> FindZeroToOReplacements(
-        SKBitmap crop,
-        string text,
-        (int Start, int End)[] spans,
-        float activeSteps)
-    {
-        if (string.IsNullOrEmpty(text) || !text.Contains('0') || spans.Length != text.Length)
-        {
-            return [];
-        }
-
-        if (crop.Width < 8 || crop.Height < 6)
-        {
-            return [];
-        }
-
-        bool hasLat = HasLatin(text);
-        bool hasCyr = HasCyrillic(text);
-        if (!hasLat && !hasCyr)
-        {
-            return [];
-        }
-
-        if (!TryComputeForeground(crop, 0.42f, out bool[] fgBin, out int width, out int height))
-        {
-            return [];
-        }
-
-        List<ComponentInfo> allComponents = LabelComponents(fgBin, width, height, out int[] labels);
-        int minH = Math.Max(6, (int)(height * 0.35));
-        List<ComponentInfo> ccInfo = [.. allComponents.Where(cc => cc.Height >= minH && cc.Width >= 4)];
-        if (ccInfo.Count == 0)
-        {
-            return [];
-        }
-
-        float pxPerT = width / Math.Max(1f, activeSteps);
-        float maxDist = Math.Max(8f, height * 0.55f);
-        List<TextReplacement> reps = [];
-
-        for (int i = 0; i < text.Length; i++)
-        {
-            if (text[i] != '0')
-            {
-                continue;
-            }
-
-            char prevCh = i > 0 ? text[i - 1] : '\0';
-            char nextCh = i + 1 < text.Length ? text[i + 1] : '\0';
-            if (char.IsDigit(prevCh) || char.IsDigit(nextCh) || nextCh == '%')
-            {
-                continue;
-            }
-
-            if (prevCh is '.' or ',' or ':' or '$' or '€' or '£' or '₴' || nextCh is '.' or ',')
-            {
-                continue;
-            }
-
-            ReadOnlySpan<char> beforeTrimmed = text.AsSpan(0, i).TrimEnd();
-            if (beforeTrimmed.Length > 0 && beforeTrimmed[^1] is '=' or '<' or '>' or '≈' or '±')
-            {
-                continue;
-            }
-
-            (int ts, int te) = spans[i];
-            float cx = ((ts + te) * 0.5f) * pxPerT;
-            ComponentInfo? best = null;
-            float bestDist = float.MaxValue;
-
-            foreach (ComponentInfo info in ccInfo)
-            {
-                float dist = MathF.Abs(info.CenterX - cx);
-                if (dist < bestDist && dist <= maxDist)
-                {
-                    bestDist = dist;
-                    best = info;
-                }
-            }
-
-            if (best is not { } b)
-            {
-                continue;
-            }
-
-            float ar = b.Width / Math.Max(1f, b.Height);
-            if (ar is < 0.835f or > 1.25f)
-            {
-                continue;
-            }
-
-            if (!HasCleanCircularHole(labels, fgBin, width, b))
-            {
-                continue;
-            }
-
-            int tokS = i;
-            while (tokS > 0 && !char.IsWhiteSpace(text[tokS - 1]))
-            {
-                tokS--;
-            }
-
-            int tokE = i + 1;
-            while (tokE < text.Length && !char.IsWhiteSpace(text[tokE]))
-            {
-                tokE++;
-            }
-
-            string tok = text[tokS..tokE];
-            string repCh;
-            if (HasLatin(tok))
-            {
-                repCh = "O";
-            }
-            else if (HasCyrillic(tok))
-            {
-                repCh = "О";
-            }
-            else if (hasLat && !hasCyr)
-            {
-                repCh = "O";
-            }
-            else
-            {
-                repCh = hasCyr ? "О" : "O";
-            }
-
-            reps.Add(new TextReplacement(i, i + 1, repCh));
-        }
-
-        return reps;
-    }
-
     public static string ApplyReplacements(string text, IReadOnlyList<TextReplacement> replacements)
     {
         if (replacements.Count == 0 || string.IsNullOrEmpty(text))
@@ -807,7 +658,7 @@ internal static partial class TextPostProcessor
         }
 
         StringBuilder sb = new(text);
-        foreach (TextReplacement rep in replacements.OrderByDescending(r => r.Start))
+        foreach (TextReplacement rep in replacements.OrderByDescending(r => r.Start).ThenByDescending(r => r.End))
         {
             if (rep.Start >= 0 && rep.End >= rep.Start && rep.End <= sb.Length)
             {
@@ -817,303 +668,5 @@ internal static partial class TextPostProcessor
         }
 
         return sb.ToString();
-    }
-
-    private static bool TryComputeForeground(SKBitmap crop, float thresholdRatio, out bool[] fgBin, out int width, out int height)
-    {
-        width = crop.Width;
-        height = crop.Height;
-        int total = width * height;
-        fgBin = [];
-
-        if (total == 0)
-        {
-            return false;
-        }
-
-        ReadOnlySpan<byte> pixels = crop.GetPixelSpan();
-        int rowBytes = crop.RowBytes;
-        float[] gray = new float[total];
-        float[] border = new float[width * 2];
-
-        for (int y = 0; y < height; y++)
-        {
-            int srcRow = y * rowBytes;
-            int dstRow = y * width;
-
-            for (int x = 0; x < width; x++)
-            {
-                int p = srcRow + (x * 4);
-                float g = (0.114f * pixels[p]) + (0.587f * pixels[p + 1]) + (0.299f * pixels[p + 2]);
-                gray[dstRow + x] = g;
-                if (y == 0)
-                {
-                    border[x] = g;
-                }
-
-                if (y == height - 1)
-                {
-                    border[width + x] = g;
-                }
-            }
-        }
-
-        Array.Sort(border);
-        float bg = border[border.Length / 2];
-
-        float[] fg = new float[total];
-        for (int i = 0; i < total; i++)
-        {
-            fg[i] = MathF.Abs(gray[i] - bg);
-        }
-
-        float[] sortedFg = (float[])fg.Clone();
-        Array.Sort(sortedFg);
-        int p98Idx = Math.Clamp((int)Math.Round(0.98 * (sortedFg.Length - 1)), 0, sortedFg.Length - 1);
-        float fmax = Math.Max(1f, sortedFg[p98Idx]);
-        if (fmax < 15f)
-        {
-            return false;
-        }
-
-        float cutoff = thresholdRatio * fmax;
-        fgBin = new bool[total];
-        for (int i = 0; i < total; i++)
-        {
-            fgBin[i] = fg[i] > cutoff;
-        }
-
-        return true;
-    }
-
-    private readonly record struct ComponentInfo(int Id, int X0, int X1, int Y0, int Y1)
-    {
-        public int Width => X1 - X0 + 1;
-        public int Height => Y1 - Y0 + 1;
-        public float CenterX => 0.5f * (X0 + X1);
-    }
-
-    private static List<ComponentInfo> LabelComponents(bool[] mask, int width, int height, out int[] labels)
-    {
-        labels = new int[mask.Length];
-        List<ComponentInfo> components = [];
-        Queue<int> queue = new();
-        int nextId = 0;
-
-        for (int start = 0; start < mask.Length; start++)
-        {
-            if (!mask[start] || labels[start] != 0)
-            {
-                continue;
-            }
-
-            nextId++;
-            labels[start] = nextId;
-            queue.Enqueue(start);
-
-            int x0 = width;
-            int x1 = 0;
-            int y0 = height;
-            int y1 = 0;
-
-            while (queue.Count > 0)
-            {
-                int idx = queue.Dequeue();
-                int x = idx % width;
-                int y = idx / width;
-
-                if (x < x0) x0 = x;
-                if (x > x1) x1 = x;
-                if (y < y0) y0 = y;
-                if (y > y1) y1 = y;
-
-                for (int d = 0; d < 8; d++)
-                {
-                    int nx = x + NeighborDx[d];
-                    int ny = y + NeighborDy[d];
-                    if ((uint)nx < (uint)width && (uint)ny < (uint)height)
-                    {
-                        int nIdx = (ny * width) + nx;
-                        if (mask[nIdx] && labels[nIdx] == 0)
-                        {
-                            labels[nIdx] = nextId;
-                            queue.Enqueue(nIdx);
-                        }
-                    }
-                }
-            }
-
-            components.Add(new ComponentInfo(nextId, x0, x1, y0, y1));
-        }
-
-        return components;
-    }
-
-    private static bool IsParenGlyphMask(int[] labels, int stride, ComponentInfo cc, char chParen)
-    {
-        int h = cc.Height;
-        int w = cc.Width;
-        if (h < 6 || w < 3)
-        {
-            return false;
-        }
-
-        int q = Math.Max(1, h / 5);
-        int midS = Math.Max(0, (h / 2) - Math.Max(1, h / 6));
-        int midE = Math.Min(h, (h / 2) + Math.Max(1, h / 6) + 1);
-
-        double topSum = 0, midSum = 0, botSum = 0;
-        int topCnt = 0, midCnt = 0, botCnt = 0;
-        int midHalfCnt = 0;
-        int midHalfTotal = 0;
-        int halfStart = chParen == '(' ? Math.Max(1, w / 2) : 0;
-        int halfEnd = chParen == '(' ? w : Math.Max(1, w - (w / 2));
-
-        for (int ly = 0; ly < h; ly++)
-        {
-            int rowBase = (cc.Y0 + ly) * stride + cc.X0;
-            bool inTop = ly < q;
-            bool inMid = ly >= midS && ly < midE;
-            bool inBot = ly >= h - q;
-
-            for (int lx = 0; lx < w; lx++)
-            {
-                bool active = labels[rowBase + lx] == cc.Id;
-                if (active)
-                {
-                    if (inTop) { topSum += lx; topCnt++; }
-                    if (inMid) { midSum += lx; midCnt++; }
-                    if (inBot) { botSum += lx; botCnt++; }
-                }
-
-                if (inMid && lx >= halfStart && lx < halfEnd)
-                {
-                    midHalfTotal++;
-                    if (active)
-                    {
-                        midHalfCnt++;
-                    }
-                }
-            }
-        }
-
-        if (topCnt == 0 || midCnt == 0 || botCnt == 0 || midHalfTotal == 0)
-        {
-            return false;
-        }
-
-        double topX = topSum / topCnt;
-        double midX = midSum / midCnt;
-        double botX = botSum / botCnt;
-        double halfMean = (double)midHalfCnt / midHalfTotal;
-
-        if (chParen == '(')
-        {
-            return (topX - midX) >= 0.65 && (botX - midX) >= 0.65 && halfMean < 0.28;
-        }
-
-        return (midX - topX) >= 0.65 && (midX - botX) >= 0.65 && halfMean < 0.28;
-    }
-
-    private static bool HasCleanCircularHole(int[] labels, bool[] fgBin, int stride, ComponentInfo cc)
-    {
-        int w = cc.Width;
-        int h = cc.Height;
-        int pw = w + 2;
-        int ph = h + 2;
-        bool[] paddedMask = new bool[pw * ph];
-
-        for (int ly = 0; ly < h; ly++)
-        {
-            int srcRow = (cc.Y0 + ly) * stride + cc.X0;
-            int dstRow = (ly + 1) * pw + 1;
-            for (int lx = 0; lx < w; lx++)
-            {
-                if (labels[srcRow + lx] == cc.Id)
-                {
-                    paddedMask[dstRow + lx] = true;
-                }
-            }
-        }
-
-        // Flood-fill 4-connected background from (0,0) in padded space to locate exterior; unvisited false pixels are holes.
-        bool[] exterior = new bool[pw * ph];
-        Queue<int> queue = new();
-        exterior[0] = true;
-        queue.Enqueue(0);
-
-        while (queue.Count > 0)
-        {
-            int idx = queue.Dequeue();
-            int x = idx % pw;
-            int y = idx / pw;
-
-            if (x > 0) TryVisit(idx - 1);
-            if (x + 1 < pw) TryVisit(idx + 1);
-            if (y > 0) TryVisit(idx - pw);
-            if (y + 1 < ph) TryVisit(idx + pw);
-        }
-
-        void TryVisit(int nIdx)
-        {
-            if (!exterior[nIdx] && !paddedMask[nIdx])
-            {
-                exterior[nIdx] = true;
-                queue.Enqueue(nIdx);
-            }
-        }
-
-        int holePx = 0;
-        int hxMin = w, hxMax = -1, hyMin = h, hyMax = -1;
-
-        for (int ly = 0; ly < h; ly++)
-        {
-            int pRow = (ly + 1) * pw + 1;
-            for (int lx = 0; lx < w; lx++)
-            {
-                int pIdx = pRow + lx;
-                if (!paddedMask[pIdx] && !exterior[pIdx])
-                {
-                    holePx++;
-                    if (lx < hxMin) hxMin = lx;
-                    if (lx > hxMax) hxMax = lx;
-                    if (ly < hyMin) hyMin = ly;
-                    if (ly > hyMax) hyMax = ly;
-                }
-            }
-        }
-
-        if (holePx < Math.Max(4, (int)(w * h * 0.08)))
-        {
-            return false;
-        }
-
-        float holeAr = (hxMax - hxMin + 1) / Math.Max(1f, hyMax - hyMin + 1);
-        if (holeAr < 0.42f)
-        {
-            return false;
-        }
-
-        int cy0 = Math.Max(0, (h / 2) - Math.Max(1, h / 8));
-        int cy1 = Math.Min(h, (h / 2) + Math.Max(1, h / 8) + 1);
-        int cx0 = Math.Max(0, (w / 2) - Math.Max(1, w / 8));
-        int cx1 = Math.Min(w, (w / 2) + Math.Max(1, w / 8) + 1);
-
-        int centerActive = 0;
-        int centerTotal = 0;
-        for (int ly = cy0; ly < cy1; ly++)
-        {
-            int rowBase = (cc.Y0 + ly) * stride + cc.X0;
-            for (int lx = cx0; lx < cx1; lx++)
-            {
-                centerTotal++;
-                if (fgBin[rowBase + lx])
-                {
-                    centerActive++;
-                }
-            }
-        }
-
-        return centerTotal > 0 && ((float)centerActive / centerTotal) < 0.15f;
     }
 }

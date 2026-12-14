@@ -2528,9 +2528,6 @@ Pretende cancelar a gravação de ecrã ativa?</value>
   <data name="TaskSettingsWindow_Close" xml:space="preserve">
     <value>Fechar</value>
   </data>
-  <data name="TaskSettingsWindow_CloseOCRWindowAfterOpeningServiceLink" xml:space="preserve">
-    <value>Fechar janela de OCR após abrir o link do serviço</value>
-  </data>
   <data name="TaskSettingsWindow_ClosePreviousOCRWindow" xml:space="preserve">
     <value>Fechar a janela de OCR anterior ao iniciar um novo OCR</value>
   </data>

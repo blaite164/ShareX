@@ -2130,11 +2130,6 @@ namespace ShareX
                     }
                     else
                     {
-                        if (Helpers.IsDefaultSettings(options.ServiceLinks, OCROptions.DefaultServiceLinks, (x, y) => x.Name == y.Name))
-                        {
-                            options.ServiceLinks = OCROptions.DefaultServiceLinks;
-                        }
-
                         using MemoryStream imageStream = new MemoryStream();
                         bmp.Save(imageStream, ImageFormat.Png);
 
@@ -2157,7 +2152,8 @@ namespace ShareX
                                 using MemoryStream regionStream = new MemoryStream();
                                 region.Save(regionStream, ImageFormat.Png);
                                 return regionStream.ToArray();
-                            });
+                            },
+                            aiOptions: taskSettings.ToolsSettingsReference.AIOptions);
 
                         if (!string.IsNullOrEmpty(result) && !string.IsNullOrEmpty(filePath))
                         {

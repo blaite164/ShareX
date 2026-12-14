@@ -2528,9 +2528,6 @@ Do you want to abort the active 화면 녹화?</value>
   <data name="TaskSettingsWindow_Close" xml:space="preserve">
     <value>닫기</value>
   </data>
-  <data name="TaskSettingsWindow_CloseOCRWindowAfterOpeningServiceLink" xml:space="preserve">
-    <value>서비스 링크를 연 후 OCR 창 닫기</value>
-  </data>
   <data name="TaskSettingsWindow_ClosePreviousOCRWindow" xml:space="preserve">
     <value>새 OCR을 시작할 때 이전 OCR 창 닫기</value>
   </data>

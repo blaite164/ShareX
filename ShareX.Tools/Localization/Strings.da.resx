@@ -1627,35 +1627,23 @@ Filsti: {0}</value>
   <data name="NetworkMonitorWindow_Target" xml:space="preserve">
     <value>Mål</value>
   </data>
-  <data name="OCROptions_Bing" xml:space="preserve">
-    <value>Bing</value>
+  <data name="OCRWindow_AI_provider" xml:space="preserve">
+    <value>AI-udbyder</value>
   </data>
-  <data name="OCROptions_DeepL" xml:space="preserve">
-    <value>DeepL</value>
+  <data name="OCRWindow_AI_unexpected_format" xml:space="preserve">
+    <value>AI-udbyderen returnerede et uventet oversættelsesformat.</value>
   </data>
-  <data name="OCROptions_DuckDuckGo" xml:space="preserve">
-    <value>DuckDuckGo</value>
+  <data name="OCRWindow_API_key" xml:space="preserve">
+    <value>API-nøgle</value>
   </data>
-  <data name="OCROptions_Google_Images" xml:space="preserve">
-    <value>Google Images</value>
+  <data name="OCRWindow_API_key_missing" xml:space="preserve">
+    <value>API-nøglen er ikke angivet. Åbn oversættelsesindstillingerne for at tilføje din nøgle.</value>
   </data>
-  <data name="OCROptions_Google_Search" xml:space="preserve">
-    <value>Google Search</value>
-  </data>
-  <data name="OCROptions_Google_Translate" xml:space="preserve">
-    <value>Google Translate</value>
-  </data>
-  <data name="OCRViewModel_New_service_name" xml:space="preserve">
-    <value>Navn</value>
+  <data name="OCRWindow_API_key_placeholder" xml:space="preserve">
+    <value>Indtast din API-nøgle</value>
   </data>
   <data name="OCRWindow_Close" xml:space="preserve">
     <value>Luk</value>
-  </data>
-  <data name="OCRWindow_Close_after_opening" xml:space="preserve">
-    <value>Luk efter åbning</value>
-  </data>
-  <data name="OCRWindow_Close_previous_window" xml:space="preserve">
-    <value>Luk forrige vindue ved ny OCR</value>
   </data>
   <data name="OCRWindow_Copied_to_clipboard" xml:space="preserve">
     <value>Kopieret til udklipsholderen</value>
@@ -1666,32 +1654,41 @@ Filsti: {0}</value>
   <data name="OCRWindow_Copy_recognized_text_automatically" xml:space="preserve">
     <value>Kopiér den genkendte tekst automatisk</value>
   </data>
-  <data name="OCRWindow_Edit_services" xml:space="preserve">
-    <value>Rediger tjenester</value>
+  <data name="OCRWindow_Gemini_Auto_model" xml:space="preserve">
+    <value>Automatisk (anbefalet)</value>
   </data>
-  <data name="OCRWindow_Name" xml:space="preserve">
-    <value>Navn</value>
+  <data name="OCRWindow_Hide_API_key" xml:space="preserve">
+    <value>Skjul API-nøgle</value>
   </data>
-  <data name="OCRWindow_New" xml:space="preserve">
-    <value>Ny</value>
+  <data name="OCRWindow_Invalid_custom_API_URL" xml:space="preserve">
+    <value>Tilpasset API-URL skal bruge HTTPS (eller kun HTTP for localhost).</value>
+  </data>
+  <data name="OCRWindow_Model" xml:space="preserve">
+    <value>Model</value>
+  </data>
+  <data name="OCRWindow_No_image_loaded" xml:space="preserve">
+    <value>Intet billede er indlæst.</value>
   </data>
   <data name="OCRWindow_No_text_found" xml:space="preserve">
     <value>Ingen tekst fundet</value>
   </data>
-  <data name="OCRWindow_Open_service" xml:space="preserve">
-    <value>Åbn tjeneste...</value>
+  <data name="OCRWindow_Overlay_translation_on_image" xml:space="preserve">
+    <value>Overlejr oversættelse på billede</value>
   </data>
-  <data name="OCRWindow_Remove" xml:space="preserve">
-    <value>Fjern</value>
+  <data name="OCRWindow_Provider_empty_response" xml:space="preserve">
+    <value>{0} returnerede et tomt svar.</value>
   </data>
-  <data name="OCRWindow_Reset" xml:space="preserve">
-    <value>Nulstil</value>
+  <data name="OCRWindow_Provider_unexpected_response" xml:space="preserve">
+    <value>Uventet svar fra {0}.</value>
+  </data>
+  <data name="OCRWindow_Refresh_models" xml:space="preserve">
+    <value>Opdater modeller</value>
   </data>
   <data name="OCRWindow_Result" xml:space="preserve">
     <value>Resultat</value>
   </data>
-  <data name="OCRWindow_Select_a_service" xml:space="preserve">
-    <value>Vælg en tjeneste</value>
+  <data name="OCRWindow_Search_image_with_Google_Lens" xml:space="preserve">
+    <value>Søg efter billede med Google Lens</value>
   </data>
   <data name="OCRWindow_Select_image" xml:space="preserve">
     <value>Vælg billede...</value>
@@ -1708,14 +1705,23 @@ Filsti: {0}</value>
   <data name="OCRWindow_ShareX_Optical_character_recognition" xml:space="preserve">
     <value>ShareX – Optisk tekstgenkendelse</value>
   </data>
+  <data name="OCRWindow_Show_API_key" xml:space="preserve">
+    <value>Vis API-nøgle</value>
+  </data>
   <data name="OCRWindow_Single_line" xml:space="preserve">
     <value>En linje</value>
   </data>
-  <data name="OCRWindow_URL" xml:space="preserve">
-    <value>URL</value>
+  <data name="OCRWindow_Target_language" xml:space="preserve">
+    <value>Oversættelsessprog</value>
   </data>
-  <data name="OCRWindow_Use_0_where_the_recognized_text_belongs" xml:space="preserve">
-    <value>Brug {0}, hvor den genkendte tekst hører til</value>
+  <data name="OCRWindow_Translate_to_0" xml:space="preserve">
+    <value>Oversæt til {0}</value>
+  </data>
+  <data name="OCRWindow_Translation_provider" xml:space="preserve">
+    <value>Udbyder</value>
+  </data>
+  <data name="OCRWindow_Translation_settings" xml:space="preserve">
+    <value>Oversættelsesindstillinger</value>
   </data>
   <data name="OpenRouterProvider_API_error" xml:space="preserve">
     <value>Fejl fra OpenRouter API: {0}</value>

@@ -2528,9 +2528,6 @@ Do you want to megszakítás the active képernyőfelvétel?</value>
   <data name="TaskSettingsWindow_Close" xml:space="preserve">
     <value>Bezárás</value>
   </data>
-  <data name="TaskSettingsWindow_CloseOCRWindowAfterOpeningServiceLink" xml:space="preserve">
-    <value>OCR-ablak bezárása a szolgáltatáshivatkozás megnyitása után</value>
-  </data>
   <data name="TaskSettingsWindow_ClosePreviousOCRWindow" xml:space="preserve">
     <value>Előző OCR ablak bezárása új OCR indításakor</value>
   </data>

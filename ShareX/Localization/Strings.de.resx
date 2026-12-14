@@ -2528,9 +2528,6 @@ Möchten Sie die aktive Bildschirmaufzeichnung abbrechen?</value>
   <data name="TaskSettingsWindow_Close" xml:space="preserve">
     <value>Schließen</value>
   </data>
-  <data name="TaskSettingsWindow_CloseOCRWindowAfterOpeningServiceLink" xml:space="preserve">
-    <value>OCR-Fenster nach dem Öffnen des Dienstlinks schließen</value>
-  </data>
   <data name="TaskSettingsWindow_ClosePreviousOCRWindow" xml:space="preserve">
     <value>Vorheriges OCR-Fenster beim Starten einer neuen Texterkennung schließen</value>
   </data>

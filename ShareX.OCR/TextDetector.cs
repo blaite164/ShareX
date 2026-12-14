@@ -29,6 +29,8 @@ using SkiaSharp;
 
 namespace ShareX.OCR;
 
+internal readonly record struct DetectedTextBox(SKPoint[] Box, SKBitmap? PreCropped = null);
+
 // Finds text lines with a DB (differentiable binarization) model. The model returns a text probability for every pixel,
 // and each connected area above the threshold becomes one rotated box.
 internal sealed class TextDetector : IDisposable
@@ -79,6 +81,12 @@ internal sealed class TextDetector : IDisposable
     // Returns the boxes in source image coordinates, each as top-left, top-right, bottom-right, bottom-left.
     public List<SKPoint[]> Detect(SKImage image)
     {
+        return [.. DetectWithCurves(image, null).Select(static d => d.Box)];
+    }
+
+    // Detects both standard straight/rotated boxes and unwarped crops for strongly curved text arcs.
+    public List<DetectedTextBox> DetectWithCurves(SKImage image, SKBitmap? sourceBitmap)
+    {
         (int inputWidth, int inputHeight) = GetInputSize(image.Width, image.Height);
         DenseTensor<float> input = new([1, 3, inputHeight, inputWidth]);
 
@@ -96,22 +104,26 @@ internal sealed class TextDetector : IDisposable
 
         float scaleX = (float)image.Width / mapWidth;
         float scaleY = (float)image.Height / mapHeight;
-        List<SKPoint[]> boxes = [];
+        List<DetectedTextBox> boxes = [];
 
-        foreach (SKPoint[] box in FindBoxes(probabilities, mapWidth, mapHeight))
+        foreach (DetectedTextBox raw in FindBoxes(probabilities, mapWidth, mapHeight, scaleX, scaleY, sourceBitmap))
         {
             SKPoint[] scaled = new SKPoint[4];
 
             for (int i = 0; i < 4; i++)
             {
                 scaled[i] = new SKPoint(
-                    Math.Clamp(box[i].X * scaleX, 0, image.Width - 1),
-                    Math.Clamp(box[i].Y * scaleY, 0, image.Height - 1));
+                    Math.Clamp(raw.Box[i].X * scaleX, 0, image.Width - 1),
+                    Math.Clamp(raw.Box[i].Y * scaleY, 0, image.Height - 1));
             }
 
             if (SKPoint.Distance(scaled[0], scaled[1]) > MinBoxSize && SKPoint.Distance(scaled[0], scaled[3]) > MinBoxSize)
             {
-                boxes.Add(scaled);
+                boxes.Add(new DetectedTextBox(scaled, raw.PreCropped));
+            }
+            else
+            {
+                raw.PreCropped?.Dispose();
             }
         }
 
@@ -137,7 +149,13 @@ internal sealed class TextDetector : IDisposable
         return (RoundToMultiple(width * ratio), RoundToMultiple(height * ratio));
     }
 
-    private IEnumerable<SKPoint[]> FindBoxes(float[] probabilities, int width, int height)
+    private IEnumerable<DetectedTextBox> FindBoxes(
+        float[] probabilities,
+        int width,
+        int height,
+        float scaleX,
+        float scaleY,
+        SKBitmap? sourceBitmap)
     {
         bool[] visited = new bool[probabilities.Length];
         Stack<int> pending = new();
@@ -151,30 +169,49 @@ internal sealed class TextDetector : IDisposable
             }
 
             candidates++;
-            List<SKPoint> edgePixels = CollectRegion(probabilities, visited, pending, start, width, height);
+            (List<SKPoint> edgePixels, List<SKPoint> allPixels, int pixelCount, float meanProb) = CollectRegion(probabilities, visited, pending, start, width, height);
             (SKPoint[] box, float shortSide) = Geometry.MinAreaRect(Geometry.ConvexHull(edgePixels));
 
-            if (shortSide < MinBoxSize || GetBoxScore(probabilities, width, height, box) < _boxThreshold)
+            float boxArea = SKPoint.Distance(box[0], box[1]) * SKPoint.Distance(box[0], box[3]);
+            float fillRatio = pixelCount / Math.Max(1f, boxArea);
+            float boxScore = GetBoxScore(probabilities, width, height, box);
+            float effectiveScore = (fillRatio >= 0.45f && boxScore >= _boxThreshold * 0.72f)
+                ? Math.Max(boxScore, meanProb)
+                : boxScore;
+
+            if (shortSide >= MinBoxSize && effectiveScore >= _boxThreshold)
             {
-                continue;
+                (SKPoint[] expanded, float expandedShortSide) = Geometry.Unclip(box, _unclipRatio);
+                if (expandedShortSide >= MinBoxSize + 2)
+                {
+                    yield return new DetectedTextBox(expanded);
+                }
             }
-
-            (SKPoint[] expanded, float expandedShortSide) = Geometry.Unclip(box, _unclipRatio);
-
-            if (expandedShortSide < MinBoxSize + 2)
+            else if (sourceBitmap != null && pixelCount >= 120 && meanProb >= 0.65f && fillRatio < 0.45f && shortSide >= 12f)
             {
-                continue;
-            }
+                List<SKPoint> scaledPoints = new(allPixels.Count);
+                for (int k = 0; k < allPixels.Count; k++)
+                {
+                    scaledPoints.Add(new SKPoint(allPixels[k].X * scaleX, allPixels[k].Y * scaleY));
+                }
 
-            yield return expanded;
+                SKBitmap? unwarped = TryUnwarpArcCrop(sourceBitmap, scaledPoints);
+                if (unwarped != null)
+                {
+                    (SKPoint[] expanded, float _) = Geometry.Unclip(box, _unclipRatio);
+                    yield return new DetectedTextBox(expanded, unwarped);
+                }
+            }
         }
     }
 
-    // Flood fills one 8-connected region of text pixels and returns its edge pixels, which have the same convex hull
-    // as the whole region.
-    private List<SKPoint> CollectRegion(float[] probabilities, bool[] visited, Stack<int> pending, int start, int width, int height)
+    // Flood fills one 8-connected region of text pixels and returns its edge and full pixel sets.
+    private (List<SKPoint> EdgePixels, List<SKPoint> AllPixels, int PixelCount, float MeanProb) CollectRegion(float[] probabilities, bool[] visited, Stack<int> pending, int start, int width, int height)
     {
         List<SKPoint> edgePixels = [];
+        List<SKPoint> allPixels = [];
+        int pixelCount = 0;
+        double probSum = 0;
         visited[start] = true;
         pending.Push(start);
 
@@ -183,8 +220,11 @@ internal sealed class TextDetector : IDisposable
         while (pending.Count > 0)
         {
             int index = pending.Pop();
+            pixelCount++;
+            probSum += probabilities[index];
             int x = index % width;
             int y = index / width;
+            allPixels.Add(new SKPoint(x, y));
 
             if (!IsText(x - 1, y) || !IsText(x + 1, y) || !IsText(x, y - 1) || !IsText(x, y + 1))
             {
@@ -212,7 +252,231 @@ internal sealed class TextDetector : IDisposable
             }
         }
 
-        return edgePixels;
+        float meanProb = pixelCount > 0 ? (float)(probSum / pixelCount) : 0f;
+        return (edgePixels, allPixels, pixelCount, meanProb);
+    }
+
+    private static SKBitmap? TryUnwarpArcCrop(SKBitmap sourceBitmap, List<SKPoint> points)
+    {
+        int n = points.Count;
+        if (n < 60 || sourceBitmap.Width < 16 || sourceBitmap.Height < 16 || sourceBitmap.BytesPerPixel < 4)
+        {
+            return null;
+        }
+
+        double meanX = 0;
+        double meanY = 0;
+        for (int i = 0; i < n; i++)
+        {
+            meanX += points[i].X;
+            meanY += points[i].Y;
+        }
+        meanX /= n;
+        meanY /= n;
+
+        // Centered Kasa algebraic circle fit avoids catastrophic cancellation at large coordinates.
+        double sUU = 0, sVV = 0, sUV = 0, sUZ = 0, sVZ = 0;
+        for (int i = 0; i < n; i++)
+        {
+            double u = points[i].X - meanX;
+            double v = points[i].Y - meanY;
+            double z = (u * u) + (v * v);
+            sUU += u * u;
+            sVV += v * v;
+            sUV += u * v;
+            sUZ += u * z;
+            sVZ += v * z;
+        }
+
+        double det = (sUU * sVV) - (sUV * sUV);
+        if (Math.Abs(det) < 1e-6)
+        {
+            return null;
+        }
+
+        double cx = meanX + (((sVV * sUZ) - (sUV * sVZ)) / (2.0 * det));
+        double cy = meanY + (((sUU * sVZ) - (sUV * sUZ)) / (2.0 * det));
+
+        double[] dists = new double[n];
+        double[] angles = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            double dx = points[i].X - cx;
+            double dy = points[i].Y - cy;
+            dists[i] = Math.Sqrt((dx * dx) + (dy * dy));
+            angles[i] = Math.Atan2(dy, dx);
+        }
+
+        double rMid = Percentile(dists, 0.50);
+        if (rMid < 15.0 || rMid > 2000.0)
+        {
+            return null;
+        }
+
+        double[] sortedAngles = (double[])angles.Clone();
+        Array.Sort(sortedAngles);
+        int maxGapIdx = 0;
+        double maxGap = -1.0;
+        for (int i = 0; i < n; i++)
+        {
+            double next = i + 1 < n ? sortedAngles[i + 1] : sortedAngles[0] + (2.0 * Math.PI);
+            double gap = next - sortedAngles[i];
+            if (gap > maxGap)
+            {
+                maxGap = gap;
+                maxGapIdx = i;
+            }
+        }
+
+        double aStart = sortedAngles[(maxGapIdx + 1) % n];
+        double twoPi = 2.0 * Math.PI;
+        double[] shifted = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            double s = (angles[i] - aStart) % twoPi;
+            if (s < 0)
+            {
+                s += twoPi;
+            }
+            shifted[i] = s;
+        }
+
+        double aLo = Percentile(shifted, 0.005);
+        double aHi = Percentile(shifted, 0.995);
+        double aSpan = aHi - aLo;
+        double aSpanDeg = aSpan * (180.0 / Math.PI);
+        if (aSpanDeg < 30.0 || aSpanDeg > 300.0)
+        {
+            return null;
+        }
+
+        bool centerBelow = cy > meanY;
+        int nBins = Math.Clamp((int)(aSpan * rMid / 6.0), 10, 60);
+        List<double> binThicks = new(nBins);
+        double binStep = aSpan / nBins;
+
+        for (int k = 0; k < nBins; k++)
+        {
+            double b0 = aLo + (k * binStep);
+            double b1 = b0 + binStep;
+            List<double> dk = [];
+            for (int i = 0; i < n; i++)
+            {
+                if (shifted[i] >= b0 && shifted[i] <= b1)
+                {
+                    dk.Add(dists[i]);
+                }
+            }
+
+            if (dk.Count >= 5)
+            {
+                dk.Sort();
+                binThicks.Add(SortedPercentile(dk, 0.95) - SortedPercentile(dk, 0.05));
+            }
+        }
+
+        if (binThicks.Count < 4)
+        {
+            return null;
+        }
+
+        binThicks.Sort();
+        double medThick = binThicks[binThicks.Count / 2];
+        if (medThick < 4.0 || medThick > rMid * 0.75)
+        {
+            return null;
+        }
+
+        double halfH = Math.Clamp(medThick * 0.78, 10.0, 26.0);
+        double padA = (medThick * 0.9) / Math.Max(15.0, rMid);
+        double arcLen = rMid * (aSpan + (2.0 * padA));
+        int outH = Math.Clamp((int)Math.Round(2.0 * halfH * 1.5), 32, 256);
+        int outW = Math.Clamp((int)Math.Round(arcLen * 1.5), 48, 2048);
+
+        double thetaBase = centerBelow ? aStart + aLo - padA : aStart + aHi + padA;
+        double thetaDelta = (centerBelow ? 1.0 : -1.0) * (aSpan + (2.0 * padA));
+        double vDir = centerBelow ? -1.0 : 1.0;
+
+        double[] colCos = new double[outW];
+        double[] colSin = new double[outW];
+        double wDenom = Math.Max(1, outW - 1);
+        for (int ux = 0; ux < outW; ux++)
+        {
+            double u = ux / wDenom;
+            double theta = thetaBase + (u * thetaDelta);
+            colCos[ux] = Math.Cos(theta);
+            colSin[ux] = Math.Sin(theta);
+        }
+
+        SKBitmap output = new(new SKImageInfo(outW, outH, SKColorType.Bgra8888, SKAlphaType.Opaque));
+        ReadOnlySpan<byte> srcPixels = sourceBitmap.GetPixelSpan();
+        int srcW = sourceBitmap.Width;
+        int srcH = sourceBitmap.Height;
+        int srcStride = sourceBitmap.RowBytes;
+        int dstStride = output.RowBytes;
+
+        unsafe
+        {
+            byte* dstPtr = (byte*)output.GetPixels().ToPointer();
+            double hDenom = Math.Max(1, outH - 1);
+
+            for (int vy = 0; vy < outH; vy++)
+            {
+                double v = -1.0 + ((2.0 * vy) / hDenom);
+                double rad = rMid + (vDir * v * halfH);
+                byte* dstRow = dstPtr + (vy * dstStride);
+
+                for (int ux = 0; ux < outW; ux++)
+                {
+                    double sx = Math.Clamp(cx + (rad * colCos[ux]), 0.0, srcW - 1.0);
+                    double sy = Math.Clamp(cy + (rad * colSin[ux]), 0.0, srcH - 1.0);
+
+                    int x0 = (int)Math.Floor(sx);
+                    int y0 = (int)Math.Floor(sy);
+                    int x1 = Math.Min(x0 + 1, srcW - 1);
+                    int y1 = Math.Min(y0 + 1, srcH - 1);
+                    double fx = sx - x0;
+                    double fy = sy - y0;
+                    double w00 = (1.0 - fx) * (1.0 - fy);
+                    double w10 = fx * (1.0 - fy);
+                    double w01 = (1.0 - fx) * fy;
+                    double w11 = fx * fy;
+
+                    int p00 = (y0 * srcStride) + (x0 * 4);
+                    int p10 = (y0 * srcStride) + (x1 * 4);
+                    int p01 = (y1 * srcStride) + (x0 * 4);
+                    int p11 = (y1 * srcStride) + (x1 * 4);
+                    int dIdx = ux * 4;
+
+                    dstRow[dIdx] = (byte)Math.Clamp(Math.Round((srcPixels[p00] * w00) + (srcPixels[p10] * w10) + (srcPixels[p01] * w01) + (srcPixels[p11] * w11)), 0, 255);
+                    dstRow[dIdx + 1] = (byte)Math.Clamp(Math.Round((srcPixels[p00 + 1] * w00) + (srcPixels[p10 + 1] * w10) + (srcPixels[p01 + 1] * w01) + (srcPixels[p11 + 1] * w11)), 0, 255);
+                    dstRow[dIdx + 2] = (byte)Math.Clamp(Math.Round((srcPixels[p00 + 2] * w00) + (srcPixels[p10 + 2] * w10) + (srcPixels[p01 + 2] * w01) + (srcPixels[p11 + 2] * w11)), 0, 255);
+                    dstRow[dIdx + 3] = 255;
+                }
+            }
+        }
+
+        return output;
+    }
+
+    private static double Percentile(double[] values, double q)
+    {
+        double[] copy = (double[])values.Clone();
+        Array.Sort(copy);
+        double pos = Math.Clamp(q, 0.0, 1.0) * (copy.Length - 1);
+        int lo = (int)Math.Floor(pos);
+        int hi = Math.Min(lo + 1, copy.Length - 1);
+        double frac = pos - lo;
+        return copy[lo] + ((copy[hi] - copy[lo]) * frac);
+    }
+
+    private static double SortedPercentile(List<double> sorted, double q)
+    {
+        double pos = Math.Clamp(q, 0.0, 1.0) * (sorted.Count - 1);
+        int lo = (int)Math.Floor(pos);
+        int hi = Math.Min(lo + 1, sorted.Count - 1);
+        double frac = pos - lo;
+        return sorted[lo] + ((sorted[hi] - sorted[lo]) * frac);
     }
 
     // The mean probability of the pixels inside the box, which filters out weak detections.

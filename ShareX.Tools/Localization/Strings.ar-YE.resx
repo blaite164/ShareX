@@ -1627,35 +1627,23 @@
   <data name="NetworkMonitorWindow_Target" xml:space="preserve">
     <value>الهدف</value>
   </data>
-  <data name="OCROptions_Bing" xml:space="preserve">
-    <value>Bing</value>
+  <data name="OCRWindow_AI_provider" xml:space="preserve">
+    <value>مزود الذكاء الاصطناعي</value>
   </data>
-  <data name="OCROptions_DeepL" xml:space="preserve">
-    <value>DeepL</value>
+  <data name="OCRWindow_AI_unexpected_format" xml:space="preserve">
+    <value>أرجع مزود الذكاء الاصطناعي تنسيق ترجمة غير متوقع.</value>
   </data>
-  <data name="OCROptions_DuckDuckGo" xml:space="preserve">
-    <value>DuckDuckGo</value>
+  <data name="OCRWindow_API_key" xml:space="preserve">
+    <value>مفتاح API</value>
   </data>
-  <data name="OCROptions_Google_Images" xml:space="preserve">
-    <value>صور Google</value>
+  <data name="OCRWindow_API_key_missing" xml:space="preserve">
+    <value>لم يتم تعيين مفتاح API. افتح إعدادات الترجمة لإضافة مفتاحك.</value>
   </data>
-  <data name="OCROptions_Google_Search" xml:space="preserve">
-    <value>بحث Google</value>
-  </data>
-  <data name="OCROptions_Google_Translate" xml:space="preserve">
-    <value>ترجمة Google</value>
-  </data>
-  <data name="OCRViewModel_New_service_name" xml:space="preserve">
-    <value>الاسم</value>
+  <data name="OCRWindow_API_key_placeholder" xml:space="preserve">
+    <value>أدخل مفتاح API الخاص بك</value>
   </data>
   <data name="OCRWindow_Close" xml:space="preserve">
     <value>إغلاق</value>
-  </data>
-  <data name="OCRWindow_Close_after_opening" xml:space="preserve">
-    <value>الإغلاق بعد الفتح</value>
-  </data>
-  <data name="OCRWindow_Close_previous_window" xml:space="preserve">
-    <value>إغلاق النافذة السابقة عند بدء OCR جديد</value>
   </data>
   <data name="OCRWindow_Copied_to_clipboard" xml:space="preserve">
     <value>تم النسخ إلى الحافظة</value>
@@ -1666,32 +1654,41 @@
   <data name="OCRWindow_Copy_recognized_text_automatically" xml:space="preserve">
     <value>نسخ النص المتعرّف عليه تلقائيًا</value>
   </data>
-  <data name="OCRWindow_Edit_services" xml:space="preserve">
-    <value>تحرير الخدمات</value>
+  <data name="OCRWindow_Gemini_Auto_model" xml:space="preserve">
+    <value>تلقائي (موصى به)</value>
   </data>
-  <data name="OCRWindow_Name" xml:space="preserve">
-    <value>الاسم</value>
+  <data name="OCRWindow_Hide_API_key" xml:space="preserve">
+    <value>إخفاء مفتاح API</value>
   </data>
-  <data name="OCRWindow_New" xml:space="preserve">
-    <value>جديد</value>
+  <data name="OCRWindow_Invalid_custom_API_URL" xml:space="preserve">
+    <value>يجب أن يستخدم عنوان URL المخصص لواجهة API بروتوكول HTTPS (أو HTTP فقط لـ localhost).</value>
+  </data>
+  <data name="OCRWindow_Model" xml:space="preserve">
+    <value>النموذج</value>
+  </data>
+  <data name="OCRWindow_No_image_loaded" xml:space="preserve">
+    <value>لم يتم تحميل أي صورة.</value>
   </data>
   <data name="OCRWindow_No_text_found" xml:space="preserve">
     <value>لم يتم العثور على نص</value>
   </data>
-  <data name="OCRWindow_Open_service" xml:space="preserve">
-    <value>فتح الخدمة...</value>
+  <data name="OCRWindow_Overlay_translation_on_image" xml:space="preserve">
+    <value>تراكب الترجمة على الصورة</value>
   </data>
-  <data name="OCRWindow_Remove" xml:space="preserve">
-    <value>إزالة</value>
+  <data name="OCRWindow_Provider_empty_response" xml:space="preserve">
+    <value>أرجع {0} استجابة فارغة.</value>
   </data>
-  <data name="OCRWindow_Reset" xml:space="preserve">
-    <value>إعادة تعيين</value>
+  <data name="OCRWindow_Provider_unexpected_response" xml:space="preserve">
+    <value>استجابة غير متوقعة من {0}.</value>
+  </data>
+  <data name="OCRWindow_Refresh_models" xml:space="preserve">
+    <value>تحديث النماذج</value>
   </data>
   <data name="OCRWindow_Result" xml:space="preserve">
     <value>النتيجة</value>
   </data>
-  <data name="OCRWindow_Select_a_service" xml:space="preserve">
-    <value>اختيار خدمة</value>
+  <data name="OCRWindow_Search_image_with_Google_Lens" xml:space="preserve">
+    <value>البحث عن الصورة باستخدام عدسة Google</value>
   </data>
   <data name="OCRWindow_Select_image" xml:space="preserve">
     <value>اختيار صورة...</value>
@@ -1708,14 +1705,23 @@
   <data name="OCRWindow_ShareX_Optical_character_recognition" xml:space="preserve">
     <value>ShareX - التعرف البصري على الأحرف</value>
   </data>
+  <data name="OCRWindow_Show_API_key" xml:space="preserve">
+    <value>إظهار مفتاح API</value>
+  </data>
   <data name="OCRWindow_Single_line" xml:space="preserve">
     <value>سطر واحد</value>
   </data>
-  <data name="OCRWindow_URL" xml:space="preserve">
-    <value>عنوان URL</value>
+  <data name="OCRWindow_Target_language" xml:space="preserve">
+    <value>لغة الترجمة</value>
   </data>
-  <data name="OCRWindow_Use_0_where_the_recognized_text_belongs" xml:space="preserve">
-    <value>استخدم {0} في الموضع المخصص للنص المتعرّف عليه</value>
+  <data name="OCRWindow_Translate_to_0" xml:space="preserve">
+    <value>ترجمة إلى {0}</value>
+  </data>
+  <data name="OCRWindow_Translation_provider" xml:space="preserve">
+    <value>الموفر</value>
+  </data>
+  <data name="OCRWindow_Translation_settings" xml:space="preserve">
+    <value>إعدادات الترجمة</value>
   </data>
   <data name="OpenRouterProvider_API_error" xml:space="preserve">
     <value>خطأ من OpenRouter API: {0}</value>

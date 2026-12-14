@@ -1627,35 +1627,23 @@ Percorso file: {0}</value>
   <data name="NetworkMonitorWindow_Target" xml:space="preserve">
     <value>Destinazione</value>
   </data>
-  <data name="OCROptions_Bing" xml:space="preserve">
-    <value>Bing</value>
+  <data name="OCRWindow_AI_provider" xml:space="preserve">
+    <value>Fornitore IA</value>
   </data>
-  <data name="OCROptions_DeepL" xml:space="preserve">
-    <value>DeepL</value>
+  <data name="OCRWindow_AI_unexpected_format" xml:space="preserve">
+    <value>Il fornitore IA ha restituito un formato di traduzione imprevisto.</value>
   </data>
-  <data name="OCROptions_DuckDuckGo" xml:space="preserve">
-    <value>DuckDuckGo</value>
+  <data name="OCRWindow_API_key" xml:space="preserve">
+    <value>Chiave API</value>
   </data>
-  <data name="OCROptions_Google_Images" xml:space="preserve">
-    <value>Google Immagini</value>
+  <data name="OCRWindow_API_key_missing" xml:space="preserve">
+    <value>La chiave API non è impostata. Apri le impostazioni di traduzione per aggiungere la tua chiave.</value>
   </data>
-  <data name="OCROptions_Google_Search" xml:space="preserve">
-    <value>Ricerca Google</value>
-  </data>
-  <data name="OCROptions_Google_Translate" xml:space="preserve">
-    <value>Google Traduttore</value>
-  </data>
-  <data name="OCRViewModel_New_service_name" xml:space="preserve">
-    <value>Nome</value>
+  <data name="OCRWindow_API_key_placeholder" xml:space="preserve">
+    <value>Inserisci la tua chiave API</value>
   </data>
   <data name="OCRWindow_Close" xml:space="preserve">
     <value>Chiudi</value>
-  </data>
-  <data name="OCRWindow_Close_after_opening" xml:space="preserve">
-    <value>Chiudi dopo l’apertura</value>
-  </data>
-  <data name="OCRWindow_Close_previous_window" xml:space="preserve">
-    <value>Chiudi la finestra precedente al nuovo OCR</value>
   </data>
   <data name="OCRWindow_Copied_to_clipboard" xml:space="preserve">
     <value>Copiato negli appunti</value>
@@ -1666,32 +1654,41 @@ Percorso file: {0}</value>
   <data name="OCRWindow_Copy_recognized_text_automatically" xml:space="preserve">
     <value>Copia automaticamente il testo riconosciuto</value>
   </data>
-  <data name="OCRWindow_Edit_services" xml:space="preserve">
-    <value>Modifica servizi</value>
+  <data name="OCRWindow_Gemini_Auto_model" xml:space="preserve">
+    <value>Automatico (consigliato)</value>
   </data>
-  <data name="OCRWindow_Name" xml:space="preserve">
-    <value>Nome</value>
+  <data name="OCRWindow_Hide_API_key" xml:space="preserve">
+    <value>Nascondi chiave API</value>
   </data>
-  <data name="OCRWindow_New" xml:space="preserve">
-    <value>Nuovo</value>
+  <data name="OCRWindow_Invalid_custom_API_URL" xml:space="preserve">
+    <value>L'URL API personalizzato deve usare HTTPS (o HTTP solo per localhost).</value>
+  </data>
+  <data name="OCRWindow_Model" xml:space="preserve">
+    <value>Modello</value>
+  </data>
+  <data name="OCRWindow_No_image_loaded" xml:space="preserve">
+    <value>Nessuna immagine caricata.</value>
   </data>
   <data name="OCRWindow_No_text_found" xml:space="preserve">
     <value>Nessun testo trovato</value>
   </data>
-  <data name="OCRWindow_Open_service" xml:space="preserve">
-    <value>Apri servizio...</value>
+  <data name="OCRWindow_Overlay_translation_on_image" xml:space="preserve">
+    <value>Sovrapponi la traduzione all'immagine</value>
   </data>
-  <data name="OCRWindow_Remove" xml:space="preserve">
-    <value>Rimuovi</value>
+  <data name="OCRWindow_Provider_empty_response" xml:space="preserve">
+    <value>{0} ha restituito una risposta vuota.</value>
   </data>
-  <data name="OCRWindow_Reset" xml:space="preserve">
-    <value>Ripristina</value>
+  <data name="OCRWindow_Provider_unexpected_response" xml:space="preserve">
+    <value>Risposta imprevista da {0}.</value>
+  </data>
+  <data name="OCRWindow_Refresh_models" xml:space="preserve">
+    <value>Aggiorna modelli</value>
   </data>
   <data name="OCRWindow_Result" xml:space="preserve">
     <value>Risultato</value>
   </data>
-  <data name="OCRWindow_Select_a_service" xml:space="preserve">
-    <value>Seleziona un servizio</value>
+  <data name="OCRWindow_Search_image_with_Google_Lens" xml:space="preserve">
+    <value>Cerca immagine con Google Lens</value>
   </data>
   <data name="OCRWindow_Select_image" xml:space="preserve">
     <value>Seleziona immagine...</value>
@@ -1708,14 +1705,23 @@ Percorso file: {0}</value>
   <data name="OCRWindow_ShareX_Optical_character_recognition" xml:space="preserve">
     <value>ShareX - Riconoscimento ottico dei caratteri</value>
   </data>
+  <data name="OCRWindow_Show_API_key" xml:space="preserve">
+    <value>Mostra chiave API</value>
+  </data>
   <data name="OCRWindow_Single_line" xml:space="preserve">
     <value>Riga singola</value>
   </data>
-  <data name="OCRWindow_URL" xml:space="preserve">
-    <value>URL</value>
+  <data name="OCRWindow_Target_language" xml:space="preserve">
+    <value>Lingua di traduzione</value>
   </data>
-  <data name="OCRWindow_Use_0_where_the_recognized_text_belongs" xml:space="preserve">
-    <value>Usa {0} nel punto in cui deve comparire il testo riconosciuto</value>
+  <data name="OCRWindow_Translate_to_0" xml:space="preserve">
+    <value>Traduci in {0}</value>
+  </data>
+  <data name="OCRWindow_Translation_provider" xml:space="preserve">
+    <value>Fornitore</value>
+  </data>
+  <data name="OCRWindow_Translation_settings" xml:space="preserve">
+    <value>Impostazioni di traduzione</value>
   </data>
   <data name="OpenRouterProvider_API_error" xml:space="preserve">
     <value>Errore dell’API OpenRouter: {0}</value>

@@ -1627,35 +1627,23 @@ Jalur file: {0}</value>
   <data name="NetworkMonitorWindow_Target" xml:space="preserve">
     <value>Target</value>
   </data>
-  <data name="OCROptions_Bing" xml:space="preserve">
-    <value>Bing</value>
+  <data name="OCRWindow_AI_provider" xml:space="preserve">
+    <value>Penyedia AI</value>
   </data>
-  <data name="OCROptions_DeepL" xml:space="preserve">
-    <value>DeepL</value>
+  <data name="OCRWindow_AI_unexpected_format" xml:space="preserve">
+    <value>Penyedia AI mengembalikan format terjemahan yang tidak terduga.</value>
   </data>
-  <data name="OCROptions_DuckDuckGo" xml:space="preserve">
-    <value>DuckDuckGo</value>
+  <data name="OCRWindow_API_key" xml:space="preserve">
+    <value>Kunci API</value>
   </data>
-  <data name="OCROptions_Google_Images" xml:space="preserve">
-    <value>Google Gambar</value>
+  <data name="OCRWindow_API_key_missing" xml:space="preserve">
+    <value>Kunci API belum diatur. Buka pengaturan terjemahan untuk menambahkan kunci Anda.</value>
   </data>
-  <data name="OCROptions_Google_Search" xml:space="preserve">
-    <value>Google Penelusuran</value>
-  </data>
-  <data name="OCROptions_Google_Translate" xml:space="preserve">
-    <value>Google Terjemahan</value>
-  </data>
-  <data name="OCRViewModel_New_service_name" xml:space="preserve">
-    <value>Nama</value>
+  <data name="OCRWindow_API_key_placeholder" xml:space="preserve">
+    <value>Masukkan kunci API Anda</value>
   </data>
   <data name="OCRWindow_Close" xml:space="preserve">
     <value>Tutup</value>
-  </data>
-  <data name="OCRWindow_Close_after_opening" xml:space="preserve">
-    <value>Tutup setelah membuka</value>
-  </data>
-  <data name="OCRWindow_Close_previous_window" xml:space="preserve">
-    <value>Tutup jendela sebelumnya saat OCR baru</value>
   </data>
   <data name="OCRWindow_Copied_to_clipboard" xml:space="preserve">
     <value>Disalin ke papan klip</value>
@@ -1666,32 +1654,41 @@ Jalur file: {0}</value>
   <data name="OCRWindow_Copy_recognized_text_automatically" xml:space="preserve">
     <value>Salin teks yang dikenali secara otomatis</value>
   </data>
-  <data name="OCRWindow_Edit_services" xml:space="preserve">
-    <value>Edit layanan</value>
+  <data name="OCRWindow_Gemini_Auto_model" xml:space="preserve">
+    <value>Otomatis (disarankan)</value>
   </data>
-  <data name="OCRWindow_Name" xml:space="preserve">
-    <value>Nama</value>
+  <data name="OCRWindow_Hide_API_key" xml:space="preserve">
+    <value>Sembunyikan kunci API</value>
   </data>
-  <data name="OCRWindow_New" xml:space="preserve">
-    <value>Baru</value>
+  <data name="OCRWindow_Invalid_custom_API_URL" xml:space="preserve">
+    <value>URL API kustom harus menggunakan HTTPS (atau HTTP hanya untuk localhost).</value>
+  </data>
+  <data name="OCRWindow_Model" xml:space="preserve">
+    <value>Model</value>
+  </data>
+  <data name="OCRWindow_No_image_loaded" xml:space="preserve">
+    <value>Tidak ada gambar yang dimuat.</value>
   </data>
   <data name="OCRWindow_No_text_found" xml:space="preserve">
     <value>Tidak ada teks yang ditemukan</value>
   </data>
-  <data name="OCRWindow_Open_service" xml:space="preserve">
-    <value>Buka layanan...</value>
+  <data name="OCRWindow_Overlay_translation_on_image" xml:space="preserve">
+    <value>Tampilkan terjemahan di atas gambar</value>
   </data>
-  <data name="OCRWindow_Remove" xml:space="preserve">
-    <value>Hapus</value>
+  <data name="OCRWindow_Provider_empty_response" xml:space="preserve">
+    <value>{0} mengembalikan respons kosong.</value>
   </data>
-  <data name="OCRWindow_Reset" xml:space="preserve">
-    <value>Atur ulang</value>
+  <data name="OCRWindow_Provider_unexpected_response" xml:space="preserve">
+    <value>Respons tidak terduga dari {0}.</value>
+  </data>
+  <data name="OCRWindow_Refresh_models" xml:space="preserve">
+    <value>Segarkan model</value>
   </data>
   <data name="OCRWindow_Result" xml:space="preserve">
     <value>Hasil</value>
   </data>
-  <data name="OCRWindow_Select_a_service" xml:space="preserve">
-    <value>Pilih layanan</value>
+  <data name="OCRWindow_Search_image_with_Google_Lens" xml:space="preserve">
+    <value>Cari gambar dengan Google Lens</value>
   </data>
   <data name="OCRWindow_Select_image" xml:space="preserve">
     <value>Pilih gambar...</value>
@@ -1708,14 +1705,23 @@ Jalur file: {0}</value>
   <data name="OCRWindow_ShareX_Optical_character_recognition" xml:space="preserve">
     <value>ShareX - Pengenalan karakter optik</value>
   </data>
+  <data name="OCRWindow_Show_API_key" xml:space="preserve">
+    <value>Tampilkan kunci API</value>
+  </data>
   <data name="OCRWindow_Single_line" xml:space="preserve">
     <value>Satu baris</value>
   </data>
-  <data name="OCRWindow_URL" xml:space="preserve">
-    <value>URL</value>
+  <data name="OCRWindow_Target_language" xml:space="preserve">
+    <value>Bahasa terjemahan</value>
   </data>
-  <data name="OCRWindow_Use_0_where_the_recognized_text_belongs" xml:space="preserve">
-    <value>Gunakan {0} di tempat teks yang dikenali berada</value>
+  <data name="OCRWindow_Translate_to_0" xml:space="preserve">
+    <value>Terjemahkan ke {0}</value>
+  </data>
+  <data name="OCRWindow_Translation_provider" xml:space="preserve">
+    <value>Penyedia</value>
+  </data>
+  <data name="OCRWindow_Translation_settings" xml:space="preserve">
+    <value>Pengaturan terjemahan</value>
   </data>
   <data name="OpenRouterProvider_API_error" xml:space="preserve">
     <value>Kesalahan dari API OpenRouter: {0}</value>

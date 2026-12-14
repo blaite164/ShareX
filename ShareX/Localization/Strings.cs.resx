@@ -2528,9 +2528,6 @@ Chcete aktivní nahrávání obrazovky přerušit?</value>
   <data name="TaskSettingsWindow_Close" xml:space="preserve">
     <value>Zavřít</value>
   </data>
-  <data name="TaskSettingsWindow_CloseOCRWindowAfterOpeningServiceLink" xml:space="preserve">
-    <value>Po otevření odkazu služby zavřít okno OCR</value>
-  </data>
   <data name="TaskSettingsWindow_ClosePreviousOCRWindow" xml:space="preserve">
     <value>Zavřít předchozí okno OCR při spuštění nového OCR</value>
   </data>

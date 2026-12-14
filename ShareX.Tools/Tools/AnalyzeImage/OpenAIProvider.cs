@@ -1,4 +1,4 @@
-﻿#region License Information (GPL v3)
+#region License Information (GPL v3)
 
 /*
     ShareX - A program that allows you to take screenshots and share any file type
@@ -125,7 +125,6 @@ namespace ShareX.Tools
         private async Task<string> AnalyzeImageInternal(string imageDataUri, string input = null, string reasoningEffort = null, string textVerbosity = null)
         {
             HttpClient httpClient = HttpClientFactory.Create();
-            httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", APIKey);
 
             if (string.IsNullOrEmpty(input))
             {
@@ -207,7 +206,15 @@ namespace ShareX.Tools
                 url = URLHelpers.CombineURL(url, path);
             }
 
-            HttpResponseMessage response = await httpClient.PostAsync(url, content);
+            url = OCRTranslationService.ValidateEndpointUrl(url);
+
+            using HttpRequestMessage httpRequest = new(HttpMethod.Post, url)
+            {
+                Content = content
+            };
+            httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", APIKey);
+
+            using HttpResponseMessage response = await httpClient.SendAsync(httpRequest);
             response.EnsureSuccessStatusCode();
             string responseString = await response.Content.ReadAsStringAsync();
 

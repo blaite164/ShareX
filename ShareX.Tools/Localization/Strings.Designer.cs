@@ -3978,83 +3978,11 @@ namespace ShareX.Tools.Localization {
         }
         
         /// <summary>
-        ///   Looks up a localized string similar to Bing.
-        /// </summary>
-        public static string OCROptions_Bing {
-            get {
-                return ResourceManager.GetString("OCROptions_Bing", resourceCulture);
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to DeepL.
-        /// </summary>
-        public static string OCROptions_DeepL {
-            get {
-                return ResourceManager.GetString("OCROptions_DeepL", resourceCulture);
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to DuckDuckGo.
-        /// </summary>
-        public static string OCROptions_DuckDuckGo {
-            get {
-                return ResourceManager.GetString("OCROptions_DuckDuckGo", resourceCulture);
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to Google Images.
-        /// </summary>
-        public static string OCROptions_Google_Images {
-            get {
-                return ResourceManager.GetString("OCROptions_Google_Images", resourceCulture);
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to Google Search.
-        /// </summary>
-        public static string OCROptions_Google_Search {
-            get {
-                return ResourceManager.GetString("OCROptions_Google_Search", resourceCulture);
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to Google Translate.
-        /// </summary>
-        public static string OCROptions_Google_Translate {
-            get {
-                return ResourceManager.GetString("OCROptions_Google_Translate", resourceCulture);
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to Name.
-        /// </summary>
-        public static string OCRViewModel_New_service_name {
-            get {
-                return ResourceManager.GetString("OCRViewModel_New_service_name", resourceCulture);
-            }
-        }
-        
-        /// <summary>
         ///   Looks up a localized string similar to Close.
         /// </summary>
         public static string OCRWindow_Close {
             get {
                 return ResourceManager.GetString("OCRWindow_Close", resourceCulture);
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to Close after opening.
-        /// </summary>
-        public static string OCRWindow_Close_after_opening {
-            get {
-                return ResourceManager.GetString("OCRWindow_Close_after_opening", resourceCulture);
             }
         }
         
@@ -4077,74 +4005,11 @@ namespace ShareX.Tools.Localization {
         }
         
         /// <summary>
-        ///   Looks up a localized string similar to Edit services.
-        /// </summary>
-        public static string OCRWindow_Edit_services {
-            get {
-                return ResourceManager.GetString("OCRWindow_Edit_services", resourceCulture);
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to Name.
-        /// </summary>
-        public static string OCRWindow_Name {
-            get {
-                return ResourceManager.GetString("OCRWindow_Name", resourceCulture);
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to New.
-        /// </summary>
-        public static string OCRWindow_New {
-            get {
-                return ResourceManager.GetString("OCRWindow_New", resourceCulture);
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to Open service....
-        /// </summary>
-        public static string OCRWindow_Open_service {
-            get {
-                return ResourceManager.GetString("OCRWindow_Open_service", resourceCulture);
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to Remove.
-        /// </summary>
-        public static string OCRWindow_Remove {
-            get {
-                return ResourceManager.GetString("OCRWindow_Remove", resourceCulture);
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to Reset.
-        /// </summary>
-        public static string OCRWindow_Reset {
-            get {
-                return ResourceManager.GetString("OCRWindow_Reset", resourceCulture);
-            }
-        }
-        
-        /// <summary>
         ///   Looks up a localized string similar to Result.
         /// </summary>
         public static string OCRWindow_Result {
             get {
                 return ResourceManager.GetString("OCRWindow_Result", resourceCulture);
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to Select a service.
-        /// </summary>
-        public static string OCRWindow_Select_a_service {
-            get {
-                return ResourceManager.GetString("OCRWindow_Select_a_service", resourceCulture);
             }
         }
         
@@ -4190,24 +4055,6 @@ namespace ShareX.Tools.Localization {
         public static string OCRWindow_Single_line {
             get {
                 return ResourceManager.GetString("OCRWindow_Single_line", resourceCulture);
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to URL.
-        /// </summary>
-        public static string OCRWindow_URL {
-            get {
-                return ResourceManager.GetString("OCRWindow_URL", resourceCulture);
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to Use {0} where the recognized text belongs.
-        /// </summary>
-        public static string OCRWindow_Use_0_where_the_recognized_text_belongs {
-            get {
-                return ResourceManager.GetString("OCRWindow_Use_0_where_the_recognized_text_belongs", resourceCulture);
             }
         }
         
@@ -6198,6 +6045,25 @@ namespace ShareX.Tools.Localization {
         public static string OCRWindow_No_text_found => ResourceManager.GetString("OCRWindow_No_text_found", resourceCulture);
         public static string OCRWindow_Separate_paragraphs => ResourceManager.GetString("OCRWindow_Separate_paragraphs", resourceCulture);
         public static string OCRWindow_Copied_to_clipboard => ResourceManager.GetString("OCRWindow_Copied_to_clipboard", resourceCulture);
-        public static string OCRWindow_Close_previous_window => ResourceManager.GetString("OCRWindow_Close_previous_window", resourceCulture);
+        public static string OCRWindow_Overlay_translation_on_image => ResourceManager.GetString("OCRWindow_Overlay_translation_on_image", resourceCulture);
+        public static string OCRWindow_Target_language => ResourceManager.GetString("OCRWindow_Target_language", resourceCulture);
+        public static string OCRWindow_Translation_provider => ResourceManager.GetString("OCRWindow_Translation_provider", resourceCulture);
+        public static string OCRWindow_Translation_settings => ResourceManager.GetString("OCRWindow_Translation_settings", resourceCulture);
+        public static string OCRWindow_AI_provider => ResourceManager.GetString("OCRWindow_AI_provider", resourceCulture);
+        public static string OCRWindow_API_key => ResourceManager.GetString("OCRWindow_API_key", resourceCulture);
+        public static string OCRWindow_API_key_missing => ResourceManager.GetString("OCRWindow_API_key_missing", resourceCulture);
+        public static string OCRWindow_API_key_placeholder => ResourceManager.GetString("OCRWindow_API_key_placeholder", resourceCulture);
+        public static string OCRWindow_Gemini_Auto_model => ResourceManager.GetString("OCRWindow_Gemini_Auto_model", resourceCulture);
+        public static string OCRWindow_Hide_API_key => ResourceManager.GetString("OCRWindow_Hide_API_key", resourceCulture);
+        public static string OCRWindow_Model => ResourceManager.GetString("OCRWindow_Model", resourceCulture);
+        public static string OCRWindow_Refresh_models => ResourceManager.GetString("OCRWindow_Refresh_models", resourceCulture);
+        public static string OCRWindow_Search_image_with_Google_Lens => ResourceManager.GetString("OCRWindow_Search_image_with_Google_Lens", resourceCulture);
+        public static string OCRWindow_Show_API_key => ResourceManager.GetString("OCRWindow_Show_API_key", resourceCulture);
+        public static string OCRWindow_Translate_to_0 => ResourceManager.GetString("OCRWindow_Translate_to_0", resourceCulture);
+        public static string OCRWindow_AI_unexpected_format => ResourceManager.GetString("OCRWindow_AI_unexpected_format", resourceCulture);
+        public static string OCRWindow_Invalid_custom_API_URL => ResourceManager.GetString("OCRWindow_Invalid_custom_API_URL", resourceCulture);
+        public static string OCRWindow_No_image_loaded => ResourceManager.GetString("OCRWindow_No_image_loaded", resourceCulture);
+        public static string OCRWindow_Provider_empty_response => ResourceManager.GetString("OCRWindow_Provider_empty_response", resourceCulture);
+        public static string OCRWindow_Provider_unexpected_response => ResourceManager.GetString("OCRWindow_Provider_unexpected_response", resourceCulture);
     }
 }

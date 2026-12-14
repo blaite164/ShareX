@@ -2528,9 +2528,6 @@ Czy chcesz przerwać aktywne nagrywanie ekranu?</value>
   <data name="TaskSettingsWindow_Close" xml:space="preserve">
     <value>Zamknij</value>
   </data>
-  <data name="TaskSettingsWindow_CloseOCRWindowAfterOpeningServiceLink" xml:space="preserve">
-    <value>Zamknij okno OCR po otwarciu odnośnika usługi</value>
-  </data>
   <data name="TaskSettingsWindow_ClosePreviousOCRWindow" xml:space="preserve">
     <value>Zamknij poprzednie okno OCR podczas uruchamiania nowego OCR</value>
   </data>
