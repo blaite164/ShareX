@@ -32,6 +32,7 @@ namespace ShareX.Tools.Integration;
 public static class ToolsIntegration
 {
     private static NetworkMonitorWindow? _networkMonitorWindow;
+    private static readonly List<OCRWindow> OpenOCRWindows = [];
 
     public static void ShowDirectoryIndexerWindow(IndexerSettings settings,
         Func<string, IndexerOutput, Task>? uploadRequested = null)
@@ -159,6 +160,30 @@ public static class ToolsIntegration
         PinToScreenManager.CloseAll();
     }
 
+    private static bool CloseOpenOCRWindowsOnUIThread()
+    {
+        if (OpenOCRWindows.Count == 0)
+        {
+            return false;
+        }
+
+        OCRWindow[] windows = [.. OpenOCRWindows];
+        OpenOCRWindows.Clear();
+
+        foreach (OCRWindow window in windows)
+        {
+            window.Close();
+        }
+
+        return true;
+    }
+
+    public static Task<bool> CloseOCRWindowsAsync()
+    {
+        AvaloniaBootstrapper.EnsureInitialized();
+        return Dispatcher.UIThread.InvokeAsync(CloseOpenOCRWindowsOnUIThread).GetTask();
+    }
+
     public static Task<string?> ShowOCRWindowAsync(
         byte[] imageData,
         OCROptions options,
@@ -171,8 +196,18 @@ public static class ToolsIntegration
 
         Dispatcher.UIThread.Post(() =>
         {
+            if (options.ClosePreviousWindow)
+            {
+                CloseOpenOCRWindowsOnUIThread();
+            }
+
             OCRWindow window = new(imageData, options, recognize, selectRegion, optionsChanged);
-            window.Closed += (_, _) => completion.TrySetResult(window.Result);
+            OpenOCRWindows.Add(window);
+            window.Closed += (_, _) =>
+            {
+                OpenOCRWindows.Remove(window);
+                completion.TrySetResult(window.Result);
+            };
             window.Show();
         });
 

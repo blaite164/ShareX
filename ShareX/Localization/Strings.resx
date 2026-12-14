@@ -2538,6 +2538,9 @@ Do you want to abort the active screen recording?</value>
   <data name="TaskSettingsWindow_CloseOCRWindowAfterOpeningServiceLink" xml:space="preserve">
     <value>Close OCR window after opening service link</value>
   </data>
+  <data name="TaskSettingsWindow_ClosePreviousOCRWindow" xml:space="preserve">
+    <value>Close previous OCR window when starting a new OCR</value>
+  </data>
   <data name="TaskSettingsWindow_CompactImageEditorToolbar" xml:space="preserve">
     <value>Compact image editor toolbar</value>
     <comment>Checkbox that makes the image editor toolbar use the smaller, denser layout of ShareX version 21.</comment>

@@ -1654,6 +1654,9 @@
   <data name="OCRWindow_Close_after_opening" xml:space="preserve">
     <value>סגור לאחר הפתיחה</value>
   </data>
+  <data name="OCRWindow_Close_previous_window" xml:space="preserve">
+    <value>סגור חלון קודם בהפעלת OCR חדש</value>
+  </data>
   <data name="OCRWindow_Copied_to_clipboard" xml:space="preserve">
     <value>הועתק ללוח</value>
   </data>

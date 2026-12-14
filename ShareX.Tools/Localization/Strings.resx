@@ -1655,6 +1655,9 @@ File path: {0}</value>
   <data name="OCRWindow_Close_after_opening" xml:space="preserve">
     <value>Close after opening</value>
   </data>
+  <data name="OCRWindow_Close_previous_window" xml:space="preserve">
+    <value>Close previous window on new OCR</value>
+  </data>
   <data name="OCRWindow_Copied_to_clipboard" xml:space="preserve">
     <value>Copied to clipboard</value>
   </data>

@@ -101,6 +101,9 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
     private bool _closeAfterOpeningService;
 
     [ObservableProperty]
+    private bool _closePreviousWindow;
+
+    [ObservableProperty]
     private OCRServiceLinkOption? _selectedServiceLink;
 
     [ObservableProperty]
@@ -150,6 +153,7 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
         _separateParagraphs = options.SeparateParagraphs;
         _autoCopy = options.AutoCopy;
         _closeAfterOpeningService = options.CloseWindowAfterOpeningServiceLink;
+        _closePreviousWindow = options.ClosePreviousWindow;
 
         foreach (OCRServiceLinkOption service in options.ServiceLinks)
         {
@@ -186,6 +190,7 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
 
     partial void OnAutoCopyChanged(bool value) => SaveOptions();
     partial void OnCloseAfterOpeningServiceChanged(bool value) => SaveOptions();
+    partial void OnClosePreviousWindowChanged(bool value) => SaveOptions();
 
     partial void OnSelectedServiceLinkChanged(OCRServiceLinkOption? value)
     {
@@ -372,6 +377,7 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
         _options.SeparateParagraphs = SeparateParagraphs;
         _options.AutoCopy = AutoCopy;
         _options.CloseWindowAfterOpeningServiceLink = CloseAfterOpeningService;
+        _options.ClosePreviousWindow = ClosePreviousWindow;
         _options.SelectedServiceLink = SelectedServiceLink == null ? 0 : Math.Max(0, ServiceLinks.IndexOf(SelectedServiceLink));
         _options.ServiceLinks = ServiceLinks.ToList();
         _optionsChanged?.Invoke(_options);

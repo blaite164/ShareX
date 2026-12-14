@@ -1654,6 +1654,9 @@
   <data name="OCRWindow_Close_after_opening" xml:space="preserve">
     <value>Zamknij po otwarciu</value>
   </data>
+  <data name="OCRWindow_Close_previous_window" xml:space="preserve">
+    <value>Zamknij poprzednie okno przy nowym OCR</value>
+  </data>
   <data name="OCRWindow_Copied_to_clipboard" xml:space="preserve">
     <value>Skopiowano do schowka</value>
   </data>

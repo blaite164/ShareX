@@ -2531,6 +2531,9 @@
   <data name="TaskSettingsWindow_CloseOCRWindowAfterOpeningServiceLink" xml:space="preserve">
     <value>開啟服務連結後關閉 OCR 視窗</value>
   </data>
+  <data name="TaskSettingsWindow_ClosePreviousOCRWindow" xml:space="preserve">
+    <value>開始新的 OCR 時關閉上一個 OCR 視窗</value>
+  </data>
   <data name="TaskSettingsWindow_CompactImageEditorToolbar" xml:space="preserve">
     <value>精簡型圖片編輯器工具列</value>
   </data>

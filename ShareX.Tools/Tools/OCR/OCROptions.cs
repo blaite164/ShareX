@@ -36,6 +36,7 @@ public sealed class OCROptions
     public bool AutoCopy { get; set; }
     public List<OCRServiceLinkOption> ServiceLinks { get; set; } = DefaultServiceLinks;
     public bool CloseWindowAfterOpeningServiceLink { get; set; }
+    public bool ClosePreviousWindow { get; set; }
     public int SelectedServiceLink { get; set; }
     public WindowState WindowState { get; set; } = new();
     // Width of the result panel beside the image preview; 0 uses the default.

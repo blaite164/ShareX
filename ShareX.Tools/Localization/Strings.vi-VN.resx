@@ -1654,6 +1654,9 @@
   <data name="OCRWindow_Close_after_opening" xml:space="preserve">
     <value>Đóng sau khi mở</value>
   </data>
+  <data name="OCRWindow_Close_previous_window" xml:space="preserve">
+    <value>Đóng cửa sổ trước khi chạy OCR mới</value>
+  </data>
   <data name="OCRWindow_Copied_to_clipboard" xml:space="preserve">
     <value>Đã sao chép vào bộ nhớ tạm</value>
   </data>

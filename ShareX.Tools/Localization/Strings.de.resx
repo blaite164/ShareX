@@ -1654,6 +1654,9 @@ Dateipfad: {0}</value>
   <data name="OCRWindow_Close_after_opening" xml:space="preserve">
     <value>Nach dem Öffnen schließen</value>
   </data>
+  <data name="OCRWindow_Close_previous_window" xml:space="preserve">
+    <value>Vorheriges Fenster bei neuem OCR schließen</value>
+  </data>
   <data name="OCRWindow_Copied_to_clipboard" xml:space="preserve">
     <value>In die Zwischenablage kopiert</value>
   </data>

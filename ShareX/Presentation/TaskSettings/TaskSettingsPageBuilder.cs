@@ -735,11 +735,14 @@ internal sealed class TaskSettingsPageBuilder
         BoundValue<bool> silent = new(options.Silent, value => options.Silent = value);
         CheckBox autoCopy = Check(Strings.TaskSettingsWindow_AutomaticallyCopyResultsToClipboard, () => options.AutoCopy, value => options.AutoCopy = value);
         BindEnabled(autoCopy, silent, invert: true);
+        CheckBox closePrevious = Check(Strings.TaskSettingsWindow_ClosePreviousOCRWindow, () => options.ClosePreviousWindow, value => options.ClosePreviousWindow = value);
+        BindEnabled(closePrevious, silent, invert: true);
 
         return Page("capture-ocr", Strings.TaskSettingsWindow_OCR, AppIcons.TextRecognition,
             EnabledCard(_captureOverride, Strings.TaskSettingsWindow_OpticalCharacterRecognition,
                 Check(Strings.TaskSettingsWindow_ProcessOCRSilently, silent), autoCopy,
-                Check(Strings.TaskSettingsWindow_CloseOCRWindowAfterOpeningServiceLink, () => options.CloseWindowAfterOpeningServiceLink, value => options.CloseWindowAfterOpeningServiceLink = value)));
+                Check(Strings.TaskSettingsWindow_CloseOCRWindowAfterOpeningServiceLink, () => options.CloseWindowAfterOpeningServiceLink, value => options.CloseWindowAfterOpeningServiceLink = value),
+                closePrevious));
     }
 
     private Control BuildFileNamingPage()

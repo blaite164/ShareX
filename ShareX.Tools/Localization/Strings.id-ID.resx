@@ -1654,6 +1654,9 @@ Jalur file: {0}</value>
   <data name="OCRWindow_Close_after_opening" xml:space="preserve">
     <value>Tutup setelah membuka</value>
   </data>
+  <data name="OCRWindow_Close_previous_window" xml:space="preserve">
+    <value>Tutup jendela sebelumnya saat OCR baru</value>
+  </data>
   <data name="OCRWindow_Copied_to_clipboard" xml:space="preserve">
     <value>Disalin ke papan klip</value>
   </data>

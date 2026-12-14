@@ -1654,6 +1654,9 @@ Calea fișierului: {0}</value>
   <data name="OCRWindow_Close_after_opening" xml:space="preserve">
     <value>Închide după deschidere</value>
   </data>
+  <data name="OCRWindow_Close_previous_window" xml:space="preserve">
+    <value>Închide fereastra anterioară la un nou OCR</value>
+  </data>
   <data name="OCRWindow_Copied_to_clipboard" xml:space="preserve">
     <value>Copiat în clipboard</value>
   </data>

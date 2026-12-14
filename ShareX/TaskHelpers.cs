@@ -2062,12 +2062,22 @@ namespace ShareX
         {
             if (taskSettings == null) taskSettings = TaskSettings.GetDefaultTaskSettings();
 
+            bool closedPreviousOCRWindow = false;
+            if (taskSettings.CaptureSettingsReference.OCROptions.ClosePreviousWindow)
+            {
+                closedPreviousOCRWindow = await ToolsIntegration.CloseOCRWindowsAsync();
+            }
+
             Bitmap bmp;
 
             if (autoHideMainWindow)
             {
                 MainWindowIntegration.Hide();
                 await Task.Delay(250);
+            }
+            else if (closedPreviousOCRWindow)
+            {
+                await Task.Delay(150);
             }
 
             try

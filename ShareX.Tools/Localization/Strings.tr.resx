@@ -1654,6 +1654,9 @@ Dosya yolu: {0}</value>
   <data name="OCRWindow_Close_after_opening" xml:space="preserve">
     <value>Açtıktan sonra kapat</value>
   </data>
+  <data name="OCRWindow_Close_previous_window" xml:space="preserve">
+    <value>Yeni OCR başlatıldığında önceki pencereyi kapat</value>
+  </data>
   <data name="OCRWindow_Copied_to_clipboard" xml:space="preserve">
     <value>Panoya kopyalandı</value>
   </data>

@@ -1654,6 +1654,9 @@
   <data name="OCRWindow_Close_after_opening" xml:space="preserve">
     <value>بستن پس از باز کردن</value>
   </data>
+  <data name="OCRWindow_Close_previous_window" xml:space="preserve">
+    <value>بستن پنجره قبلی هنگام شروع OCR جدید</value>
+  </data>
   <data name="OCRWindow_Copied_to_clipboard" xml:space="preserve">
     <value>در کلیپ‌بورد کپی شد</value>
   </data>

@@ -231,6 +231,10 @@
                                     <TextBlock Classes="option-label" Text="{x:Static localization:Strings.OCRWindow_Copy_recognized_text_automatically}"/>
                                     <ToggleSwitch Grid.Column="1" IsChecked="{Binding AutoCopy}" OnContent="" OffContent=""/>
                                 </Grid>
+                                <Grid ColumnDefinitions="*,Auto" MinHeight="34">
+                                    <TextBlock Classes="option-label" Text="{x:Static localization:Strings.OCRWindow_Close_previous_window}"/>
+                                    <ToggleSwitch Grid.Column="1" IsChecked="{Binding ClosePreviousWindow}" OnContent="" OffContent=""/>
+                                </Grid>
                             </StackPanel>
                         </Border>
 

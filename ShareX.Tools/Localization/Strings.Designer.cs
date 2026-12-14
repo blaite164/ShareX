@@ -6198,5 +6198,6 @@ namespace ShareX.Tools.Localization {
         public static string OCRWindow_No_text_found => ResourceManager.GetString("OCRWindow_No_text_found", resourceCulture);
         public static string OCRWindow_Separate_paragraphs => ResourceManager.GetString("OCRWindow_Separate_paragraphs", resourceCulture);
         public static string OCRWindow_Copied_to_clipboard => ResourceManager.GetString("OCRWindow_Copied_to_clipboard", resourceCulture);
+        public static string OCRWindow_Close_previous_window => ResourceManager.GetString("OCRWindow_Close_previous_window", resourceCulture);
     }
 }

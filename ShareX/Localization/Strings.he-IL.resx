@@ -2531,6 +2531,9 @@
   <data name="TaskSettingsWindow_CloseOCRWindowAfterOpeningServiceLink" xml:space="preserve">
     <value>סגירת חלון OCR לאחר פתיחת קישור השירות</value>
   </data>
+  <data name="TaskSettingsWindow_ClosePreviousOCRWindow" xml:space="preserve">
+    <value>סגור את חלון ה-OCR הקודם בעת הפעלת OCR חדש</value>
+  </data>
   <data name="TaskSettingsWindow_CompactImageEditorToolbar" xml:space="preserve">
     <value>סרגל כלים קומפקטי לעורך התמונה</value>
   </data>

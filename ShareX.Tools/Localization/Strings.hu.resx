@@ -1654,6 +1654,9 @@ Fájl elérési útja: {0}</value>
   <data name="OCRWindow_Close_after_opening" xml:space="preserve">
     <value>Bezárás megnyitás után</value>
   </data>
+  <data name="OCRWindow_Close_previous_window" xml:space="preserve">
+    <value>Előző ablak bezárása új OCR indításakor</value>
+  </data>
   <data name="OCRWindow_Copied_to_clipboard" xml:space="preserve">
     <value>Vágólapra másolva</value>
   </data>
