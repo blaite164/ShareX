@@ -209,6 +209,8 @@ public sealed partial class PaddleOCREngine : IDisposable
 
         List<DetectedTextBox> detected = _detector.DetectWithCurves(paddedImage, padded);
         List<SKPoint[]> boxes;
+        List<SKPoint[]?> outlines;
+        List<SKPoint[][]?> arcColumns;
         List<SKBitmap?> preCropped;
         if (detected.Count == 0)
         {
@@ -217,16 +219,22 @@ public sealed partial class PaddleOCREngine : IDisposable
             float right = Math.Min(padded.Width, padded.Width - EdgePadding + 4);
             float bottom = Math.Min(padded.Height, padded.Height - EdgePadding + 4);
             boxes = [[new SKPoint(left, top), new SKPoint(right, top), new SKPoint(right, bottom), new SKPoint(left, bottom)]];
+            outlines = [null];
+            arcColumns = [null];
             preCropped = [null];
         }
         else
         {
             List<DetectedTextBox> split = SplitMergedColumnBoxes(paddedImage, detected);
             boxes = new List<SKPoint[]>(split.Count);
+            outlines = new List<SKPoint[]?>(split.Count);
+            arcColumns = new List<SKPoint[][]?>(split.Count);
             preCropped = new List<SKBitmap?>(split.Count);
             foreach (DetectedTextBox item in split)
             {
                 boxes.Add(item.Box);
+                outlines.Add(item.OutlinePoints);
+                arcColumns.Add(item.ArcColumns);
                 preCropped.Add(item.PreCropped);
             }
         }
@@ -255,10 +263,10 @@ public sealed partial class PaddleOCREngine : IDisposable
 
             if (_eslavRecognizer != null)
             {
-                return RecognizeMultilingual(bitmap.Width, bitmap.Height, scale, boxes, crops, isRotated, angles, minScore);
+                return RecognizeMultilingual(bitmap.Width, bitmap.Height, scale, boxes, outlines, arcColumns, crops, isRotated, angles, minScore);
             }
 
-            return RecognizeSinglePack(_cjkRecognizer!, bitmap.Width, bitmap.Height, scale, boxes, crops, isRotated, angles, minScore);
+            return RecognizeSinglePack(_cjkRecognizer!, bitmap.Width, bitmap.Height, scale, boxes, outlines, arcColumns, crops, isRotated, angles, minScore);
         }
         finally
         {
@@ -280,6 +288,8 @@ public sealed partial class PaddleOCREngine : IDisposable
         int origHeight,
         float scale,
         List<SKPoint[]> boxes,
+        List<SKPoint[]?> outlines,
+        List<SKPoint[][]?> arcColumns,
         SKBitmap[] crops,
         bool[] isRotated,
         float[] angles,
@@ -318,7 +328,12 @@ public sealed partial class PaddleOCREngine : IDisposable
             text = TextPostProcessor.NormalizeEllipsisArtifacts(text).Trim();
             if (text.Length > 0 && line.Score >= minScore)
             {
-                regions.Add(new OCRTextRegion(UnmapBox(boxes[i], EdgePadding, scale, origWidth, origHeight), text, line.Score));
+                SKPoint[] mappedBox = UnmapBox(boxes[i], EdgePadding, scale, origWidth, origHeight);
+                SKPoint[] points = outlines[i] is { Length: >= 8 } outline
+                    ? UnmapPoints(outline, EdgePadding, scale, origWidth, origHeight)
+                    : mappedBox;
+                points = ExpandTrailingPunctuationOutline(points, text, arcColumns[i] != null, origWidth, origHeight);
+                regions.Add(new OCRTextRegion(points, text, line.Score, IsCurved: arcColumns[i] != null));
             }
         }
 
@@ -330,6 +345,8 @@ public sealed partial class PaddleOCREngine : IDisposable
         int origHeight,
         float scale,
         List<SKPoint[]> boxes,
+        List<SKPoint[]?> outlines,
+        List<SKPoint[][]?> arcColumns,
         SKBitmap[] crops,
         bool[] isRotated,
         float[] angles,
@@ -665,7 +682,12 @@ public sealed partial class PaddleOCREngine : IDisposable
                 continue;
             }
 
-            regions.Add(new OCRTextRegion(UnmapBox(boxes[i], EdgePadding, scale, origWidth, origHeight), text, score));
+            SKPoint[] mappedBox = UnmapBox(boxes[i], EdgePadding, scale, origWidth, origHeight);
+            SKPoint[] points = outlines[i] is { Length: >= 8 } outline
+                ? UnmapPoints(outline, EdgePadding, scale, origWidth, origHeight)
+                : mappedBox;
+            points = ExpandTrailingPunctuationOutline(points, text, arcColumns[i] != null, origWidth, origHeight);
+            regions.Add(new OCRTextRegion(points, text, score, IsCurved: arcColumns[i] != null));
         }
 
         return new OCRResult(regions);
@@ -1153,12 +1175,74 @@ public sealed partial class PaddleOCREngine : IDisposable
 
     private static SKPoint[] UnmapBox(SKPoint[] box, int pad, float scale, int origWidth, int origHeight)
     {
-        SKPoint[] unmapped = new SKPoint[4];
-        for (int i = 0; i < 4; i++)
+        return UnmapPoints(box, pad, scale, origWidth, origHeight);
+    }
+
+    private static SKPoint[] ExpandTrailingPunctuationOutline(
+        SKPoint[] points,
+        string text,
+        bool isCurved,
+        int imageWidth,
+        int imageHeight)
+    {
+        ReadOnlySpan<char> trimmed = text.AsSpan().TrimEnd();
+        if (isCurved || points.Length != 4 || trimmed.IsEmpty)
+        {
+            return points;
+        }
+
+        char trailingCharacter = trimmed[^1];
+        bool isClosingQuote = trailingCharacter is '"' or '\u201D' or '\u00BB' or '\u300D' or '\u300F';
+        bool isTrailingDash = trailingCharacter is '\u2014' or '\u2013' or '\u2015' or '-';
+        if (!isClosingQuote && !isTrailingDash)
+        {
+            return points;
+        }
+
+        float lineWidth = (SKPoint.Distance(points[0], points[1]) + SKPoint.Distance(points[3], points[2])) * 0.5f;
+        float lineHeight = (SKPoint.Distance(points[0], points[3]) + SKPoint.Distance(points[1], points[2])) * 0.5f;
+        if (lineWidth < lineHeight * 1.2f)
+        {
+            return points;
+        }
+
+        float centerLeftX = (points[0].X + points[3].X) * 0.5f;
+        float centerLeftY = (points[0].Y + points[3].Y) * 0.5f;
+        float centerRightX = (points[1].X + points[2].X) * 0.5f;
+        float centerRightY = (points[1].Y + points[2].Y) * 0.5f;
+        float axisX = centerRightX - centerLeftX;
+        float axisY = centerRightY - centerLeftY;
+        float axisLength = MathF.Sqrt((axisX * axisX) + (axisY * axisY));
+        if (axisLength < 1f)
+        {
+            return points;
+        }
+
+        // OCR boxes can trim the final quote or dash. Extend only the text-ending edge so
+        // punctuation remains inside both the visible outline and the overlay mask.
+        float extension = isTrailingDash
+            ? Math.Clamp(lineHeight * 1.25f, 4f, 30f)
+            : Math.Clamp(lineHeight * 0.15f, 2f, 6f);
+        float offsetX = axisX / axisLength * extension;
+        float offsetY = axisY / axisLength * extension;
+        SKPoint[] expanded = (SKPoint[])points.Clone();
+        expanded[1] = new SKPoint(
+            Math.Clamp(expanded[1].X + offsetX, 0f, imageWidth - 1f),
+            Math.Clamp(expanded[1].Y + offsetY, 0f, imageHeight - 1f));
+        expanded[2] = new SKPoint(
+            Math.Clamp(expanded[2].X + offsetX, 0f, imageWidth - 1f),
+            Math.Clamp(expanded[2].Y + offsetY, 0f, imageHeight - 1f));
+        return expanded;
+    }
+
+    private static SKPoint[] UnmapPoints(IReadOnlyList<SKPoint> points, int pad, float scale, int origWidth, int origHeight)
+    {
+        SKPoint[] unmapped = new SKPoint[points.Count];
+        for (int i = 0; i < points.Count; i++)
         {
             unmapped[i] = new SKPoint(
-                Math.Clamp((box[i].X - pad) / scale, 0f, origWidth),
-                Math.Clamp((box[i].Y - pad) / scale, 0f, origHeight));
+                Math.Clamp((points[i].X - pad) / scale, 0f, origWidth),
+                Math.Clamp((points[i].Y - pad) / scale, 0f, origHeight));
         }
         return unmapped;
     }

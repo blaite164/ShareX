@@ -29,7 +29,10 @@ using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using ShareX.OCR;
+using ShareX.Tools.Infrastructure;
+using SkiaSharp;
 using System.Globalization;
+using System.Text;
 
 namespace ShareX.Tools.Controls;
 
@@ -38,6 +41,7 @@ namespace ShareX.Tools.Controls;
 // the pointer, dragging moves a zoomed image and double-clicking fits it again.
 public class OCRPreview : Control
 {
+    private const double OverlayBackgroundOpacity = 0.97;
     public static readonly StyledProperty<Bitmap?> SourceProperty =
         AvaloniaProperty.Register<OCRPreview, Bitmap?>(nameof(Source));
 
@@ -83,6 +87,9 @@ public class OCRPreview : Control
     private static readonly Cursor HandCursor = new(StandardCursorType.Hand);
     private static readonly Cursor DragCursor = new(StandardCursorType.SizeAll);
 
+    private readonly record struct CurvedSample(Point Center, Vector Tangent, double HalfWidth, double Distance);
+    private sealed record CurvedTextPath(CurvedSample[] Samples, double Length, double GlyphHeight);
+
     private OCRTextRegion? _hoveredRegion;
     private OCRTranslatedOverlay? _hoveredOverlay;
     // Zoom relative to the fitted size, and how far the image is moved from the center of the content area.
@@ -95,6 +102,10 @@ public class OCRPreview : Control
     private OCRTextRegion? _copiedRegion;
     private OCRTranslatedOverlay? _pressOverlay;
     private OCRTranslatedOverlay? _copiedOverlay;
+    private IReadOnlyList<OCRTranslatedOverlay>? _curvedPathCacheOverlays;
+    private Rect _curvedPathCacheImageRect;
+    private double _curvedPathCacheRegionScale = double.NaN;
+    private CurvedTextPath?[] _curvedPathCache = [];
 
     static OCRPreview()
     {
@@ -227,7 +238,14 @@ public class OCRPreview : Control
 
         if (ShowTranslatedOverlay && TranslatedOverlays is { Count: > 0 } overlays)
         {
-            DrawTranslatedOverlays(context, imageRect, regionScale, overlays, color);
+            try
+            {
+                DrawTranslatedOverlays(context, imageRect, regionScale, overlays, color);
+            }
+            catch (Exception ex)
+            {
+                ToolsDiagnostics.ReportWarning(nameof(OCRPreview), "Failed to draw OCR translation overlays.", ex);
+            }
             return;
         }
 
@@ -258,16 +276,49 @@ public class OCRPreview : Control
         IReadOnlyList<OCRTranslatedOverlay> overlays,
         Color accentColor)
     {
+        // Curved detections are deliberately left untouched until one continuous,
+        // correctly oriented overlay can be produced for the whole text run.
+        if (overlays.Any(overlay => overlay.SkipOverlay))
+        {
+            return;
+        }
+
         IPen hoverPen = new Pen(new SolidColorBrush(accentColor), 1.5);
         IPen copiedPen = new Pen(new SolidColorBrush(accentColor), 2.5);
-        List<(OCRTranslatedOverlay Overlay, Rect Rect, FormattedText Text)> items = new(overlays.Count);
+        List<(OCRTranslatedOverlay Overlay, Rect Rect, FormattedText Text, CurvedTextPath? CurvedPath, float RotationAngle, Point RotationCenter)> items = new(overlays.Count);
+        CurvedTextPath?[] curvedPaths = GetCachedCurvedTextPaths(overlays, imageRect, regionScale);
 
-        foreach (OCRTranslatedOverlay overlay in overlays)
+        for (int overlayIndex = 0; overlayIndex < overlays.Count; overlayIndex++)
         {
+            OCRTranslatedOverlay overlay = overlays[overlayIndex];
             SolidColorBrush fgBrush = new(overlay.ForegroundColor);
-            if (TryFitOverlayLayout(overlay, imageRect, regionScale, fgBrush, out Rect rect, out FormattedText ft))
+            Rect verticalSafeRect = GetOverlayVerticalSafeRect(overlay, overlays, imageRect, regionScale);
+            float rotationAngle = overlay.RotationAngle;
+            OCRTranslatedOverlay fitOverlay = overlay;
+            if (MathF.Abs(rotationAngle) >= 12f)
             {
-                items.Add((overlay, rect, ft));
+                SKRect bounds = overlay.Bounds;
+                float centerX = bounds.MidX;
+                float centerY = bounds.MidY;
+                const float rotatedBackgroundPadding = 5f;
+                float fitWidth = (MathF.Abs(rotationAngle) > 75f ? bounds.Height : bounds.Width) + (rotatedBackgroundPadding * 2);
+                float fitHeight = (MathF.Abs(rotationAngle) > 75f ? bounds.Width : bounds.Height) + (rotatedBackgroundPadding * 2);
+                fitOverlay = overlay with
+                {
+                    Bounds = new SKRect(centerX - fitWidth * 0.5f, centerY - fitHeight * 0.5f,
+                        centerX + fitWidth * 0.5f, centerY + fitHeight * 0.5f),
+                    RotationAngle = 0,
+                    IsSingleLine = true
+                };
+            }
+
+            if (TryFitOverlayLayout(fitOverlay, imageRect, regionScale, verticalSafeRect, fgBrush, out Rect rect, out FormattedText ft))
+            {
+                CurvedTextPath? curvedPath = curvedPaths[overlayIndex];
+                Point rotationCenter = new(
+                    imageRect.X + (overlay.Bounds.MidX * regionScale),
+                    imageRect.Y + (overlay.Bounds.MidY * regionScale));
+                items.Add((overlay, rect, ft, curvedPath, rotationAngle, rotationCenter));
             }
         }
 
@@ -276,32 +327,258 @@ public class OCRPreview : Control
             // Draw all background patches first so a neighboring patch never clips adjacent text descenders.
             foreach (var item in items)
             {
-                SolidColorBrush bgBrush = new(item.Overlay.BackgroundColor);
-                context.DrawRectangle(bgBrush, null, new RoundedRect(item.Rect, 3.5));
+                IBrush bgBrush = CreateOverlayBackgroundBrush(item.Overlay, imageRect, regionScale);
+                if (item.Overlay.SelectionPolygons is { Count: > 0 } selectionPolygons)
+                {
+                    foreach (SKPoint[] polygon in selectionPolygons)
+                    {
+                        DrawSelectionBackground(context, bgBrush, polygon, imageRect, regionScale);
+                    }
+                }
+                else if (item.CurvedPath is { } curvedPath)
+                {
+                    DrawCurvedTextPatch(context, bgBrush, curvedPath);
+                }
+                else
+                {
+                    double cornerRadius = Math.Min(8, Math.Min(item.Rect.Width, item.Rect.Height) * 0.35);
+                    using (PushRotation(context, item.RotationAngle, item.RotationCenter))
+                    {
+                        context.DrawRectangle(bgBrush, null, new RoundedRect(item.Rect, cornerRadius));
+                    }
+                }
             }
 
             foreach (var item in items)
             {
-                double textY = item.Rect.Y + ((item.Rect.Height - item.Text.Height) / 2.0);
-                using (context.PushClip(item.Rect))
+                double textY = item.Rect.Y + Math.Max(0, (item.Rect.Height - item.Text.Height) / 2.0);
+                if (item.CurvedPath is { } curvedPath)
                 {
-                    context.DrawText(item.Text, new Point(item.Rect.X + 3, textY));
+                    DrawCurvedOverlayText(context, item.Overlay, curvedPath, regionScale);
+                }
+                else
+                {
+                    using (PushRotation(context, item.RotationAngle, item.RotationCenter))
+                    using (context.PushClip(item.Rect))
+                    {
+                        context.DrawText(item.Text, new Point(item.Rect.X + 3, textY));
+                    }
                 }
 
                 IPen? border = ReferenceEquals(item.Overlay, _copiedOverlay) ? copiedPen :
                     ReferenceEquals(item.Overlay, _hoveredOverlay) ? hoverPen : null;
                 if (border != null)
                 {
-                    context.DrawRectangle(null, border, new RoundedRect(item.Rect, 3.5));
+                    double cornerRadius = Math.Min(8, Math.Min(item.Rect.Width, item.Rect.Height) * 0.35);
+                    using (PushRotation(context, item.RotationAngle, item.RotationCenter))
+                    {
+                        context.DrawRectangle(null, border, new RoundedRect(item.Rect, cornerRadius));
+                    }
                 }
             }
         }
+    }
+
+    private static IDisposable PushRotation(DrawingContext context, double angleDegrees, Point center)
+    {
+        double radians = angleDegrees * Math.PI / 180;
+        double cos = Math.Cos(radians);
+        double sin = Math.Sin(radians);
+        return context.PushTransform(new Matrix(cos, sin, -sin, cos,
+            center.X - (cos * center.X) + (sin * center.Y),
+            center.Y - (sin * center.X) - (cos * center.Y)));
+    }
+
+    private static void DrawSelectionBackground(
+        DrawingContext context,
+        IBrush brush,
+        IReadOnlyList<SKPoint> sourcePoints,
+        Rect imageRect,
+        double regionScale)
+    {
+        if (sourcePoints.Count < 3)
+        {
+            return;
+        }
+
+        Point[] points = new Point[sourcePoints.Count];
+        double centerX = 0;
+        double centerY = 0;
+        for (int i = 0; i < sourcePoints.Count; i++)
+        {
+            points[i] = new Point(imageRect.X + (sourcePoints[i].X * regionScale), imageRect.Y + (sourcePoints[i].Y * regionScale));
+            centerX += points[i].X;
+            centerY += points[i].Y;
+        }
+        centerX /= points.Length;
+        centerY /= points.Length;
+
+        Point[] expandedPoints = ExpandSelectionPolygon(points, centerX, centerY, 1.5, 2.5);
+
+        Geometry geometry = expandedPoints.Length == 4
+            ? CreateRoundedPolygonGeometry(expandedPoints, Math.Min(8, Math.Min(GetPolygonWidth(expandedPoints), GetPolygonHeight(expandedPoints)) * 0.35))
+            : CreatePolygonGeometry(expandedPoints);
+
+        context.DrawGeometry(brush, new Pen(brush, 2, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round), geometry);
+    }
+
+    private static Point[] ExpandSelectionPolygon(
+        IReadOnlyList<Point> points,
+        double centerX,
+        double centerY,
+        double edgePadding,
+        double normalPadding)
+    {
+        Point[] expanded = new Point[points.Count];
+        Point center = new(centerX, centerY);
+        Vector normal = default;
+
+        if (points.Count == 4)
+        {
+            Point leftMid = new((points[0].X + points[3].X) * 0.5, (points[0].Y + points[3].Y) * 0.5);
+            Point rightMid = new((points[1].X + points[2].X) * 0.5, (points[1].Y + points[2].Y) * 0.5);
+            Vector axis = rightMid - leftMid;
+            if (axis.Length > 1e-5)
+            {
+                axis = axis.Normalize();
+                normal = new Vector(-axis.Y, axis.X);
+            }
+        }
+
+        for (int i = 0; i < points.Count; i++)
+        {
+            Point point = ExpandPoint(points[i], centerX, centerY, edgePadding);
+            if (normal.Length > 0)
+            {
+                double side = Vector.Dot(points[i] - center, normal) >= 0 ? 1 : -1;
+                point += normal * (side * normalPadding);
+            }
+            expanded[i] = point;
+        }
+
+        return expanded;
+    }
+
+    private static StreamGeometry CreateRoundedPolygonGeometry(IReadOnlyList<Point> points, double maxRadius)
+    {
+        StreamGeometry geometry = new();
+        Point[] beforeCorners = new Point[points.Count];
+        Point[] afterCorners = new Point[points.Count];
+
+        for (int i = 0; i < points.Count; i++)
+        {
+            Point previous = points[(i - 1 + points.Count) % points.Count];
+            Point current = points[i];
+            Point next = points[(i + 1) % points.Count];
+            Vector toPrevious = previous - current;
+            Vector toNext = next - current;
+            double previousLength = toPrevious.Length;
+            double nextLength = toNext.Length;
+            double radius = Math.Min(maxRadius, Math.Min(previousLength, nextLength) * 0.35);
+
+            beforeCorners[i] = previousLength > 0
+                ? current + (toPrevious * (radius / previousLength))
+                : current;
+            afterCorners[i] = nextLength > 0
+                ? current + (toNext * (radius / nextLength))
+                : current;
+        }
+
+        using (StreamGeometryContext path = geometry.Open())
+        {
+            path.BeginFigure(beforeCorners[0], true);
+            for (int i = 0; i < points.Count; i++)
+            {
+                path.QuadraticBezierTo(points[i], afterCorners[i], true);
+                path.LineTo(beforeCorners[(i + 1) % points.Count], true);
+            }
+            path.EndFigure(true);
+        }
+
+        return geometry;
+    }
+
+    private static StreamGeometry CreatePolygonGeometry(IReadOnlyList<Point> points)
+    {
+        StreamGeometry geometry = new();
+        using (StreamGeometryContext path = geometry.Open())
+        {
+            path.BeginFigure(points[0], true);
+            for (int i = 1; i < points.Count; i++)
+            {
+                path.LineTo(points[i], true);
+            }
+            path.EndFigure(true);
+        }
+        return geometry;
+    }
+
+    private static double GetPolygonWidth(IReadOnlyList<Point> points) =>
+        points.Max(point => point.X) - points.Min(point => point.X);
+
+    private static double GetPolygonHeight(IReadOnlyList<Point> points) =>
+        points.Max(point => point.Y) - points.Min(point => point.Y);
+
+    private static Point ExpandPoint(Point point, double centerX, double centerY, double padding)
+    {
+        Vector direction = point - new Point(centerX, centerY);
+        double length = direction.Length;
+        return length > 1e-5
+            ? point + (direction * (padding / length))
+            : point;
+    }
+
+    private static IBrush CreateOverlayBackgroundBrush(OCRTranslatedOverlay overlay, Rect imageRect, double regionScale)
+    {
+        if (overlay.BackgroundGradient is not { Count: >= 2 } colors)
+        {
+            return new SolidColorBrush(overlay.BackgroundColor, OverlayBackgroundOpacity);
+        }
+
+        Point startPoint;
+        Point endPoint;
+        if (overlay.BackgroundGradientStart is SKPoint sourceStart && overlay.BackgroundGradientEnd is SKPoint sourceEnd)
+        {
+            startPoint = new Point(imageRect.X + (sourceStart.X * regionScale), imageRect.Y + (sourceStart.Y * regionScale));
+            endPoint = new Point(imageRect.X + (sourceEnd.X * regionScale), imageRect.Y + (sourceEnd.Y * regionScale));
+        }
+        else if (overlay.BackgroundGradientBounds is SKRect gradientBounds && gradientBounds.Width > 1f)
+        {
+            startPoint = new Point(imageRect.X + (gradientBounds.Left * regionScale), imageRect.Y + (gradientBounds.MidY * regionScale));
+            endPoint = new Point(imageRect.X + (gradientBounds.Right * regionScale), imageRect.Y + (gradientBounds.MidY * regionScale));
+        }
+        else
+        {
+            return new SolidColorBrush(overlay.BackgroundColor, OverlayBackgroundOpacity);
+        }
+
+        double gradientDx = endPoint.X - startPoint.X;
+        double gradientDy = endPoint.Y - startPoint.Y;
+        if ((gradientDx * gradientDx) + (gradientDy * gradientDy) <= 1)
+        {
+            return new SolidColorBrush(overlay.BackgroundColor, OverlayBackgroundOpacity);
+        }
+
+        GradientStops stops = new();
+        for (int i = 0; i < colors.Count; i++)
+        {
+            stops.Add(new GradientStop(colors[i], i / (double)(colors.Count - 1)));
+        }
+
+        return new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(startPoint.X, startPoint.Y, RelativeUnit.Absolute),
+            EndPoint = new RelativePoint(endPoint.X, endPoint.Y, RelativeUnit.Absolute),
+            GradientStops = stops,
+            Opacity = OverlayBackgroundOpacity
+        };
     }
 
     private static bool TryFitOverlayLayout(
         OCRTranslatedOverlay overlay,
         Rect imageRect,
         double regionScale,
+        Rect verticalSafeRect,
         IBrush fgBrush,
         out Rect fittedRect,
         out FormattedText formattedText)
@@ -314,8 +591,8 @@ public class OCRPreview : Control
             return false;
         }
 
-        double baseFontSize = Math.Clamp(overlay.BaseFontSize * regionScale * 0.95, 8, 256);
-        Typeface typeface = new(FontFamily.Default, FontStyle.Normal, overlay.IsBold ? FontWeight.SemiBold : FontWeight.Normal);
+        double baseFontSize = Math.Clamp(overlay.BaseFontSize * regionScale, 1, 256);
+        Typeface typeface = new(FontFamily.Default, FontStyle.Normal, overlay.IsBold ? FontWeight.Bold : FontWeight.Normal);
         FlowDirection flow = overlay.IsRightToLeft ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
         TextAlignment alignment = overlay.Alignment;
 
@@ -338,25 +615,41 @@ public class OCRPreview : Control
 
         Rect rect = origRect;
         double fontSize = baseFontSize;
+        double minFontSize = Math.Max(1, baseFontSize * 0.75);
 
         if (overlay.IsSingleLine && !overlay.TranslatedText.Contains('\n'))
         {
+            double maxSingleLineWidth = Math.Max(1, maxAvailWidth - 6);
             FormattedText unwrapped = CreateOverlayText(overlay.TranslatedText, fontSize, double.PositiveInfinity, fgBrush, typeface, flow, TextAlignment.Left);
-            double neededWidth = Math.Ceiling(unwrapped.Width) + 8;
 
-            if (neededWidth <= maxAvailWidth)
+            // First use a modest size reduction. If the translated text is still longer than its
+            // source row, let it wrap instead of shrinking it into an unreadable single line.
+            for (int attempt = 0; attempt < 3 && unwrapped.Width > maxSingleLineWidth && fontSize > minFontSize; attempt++)
             {
-                double targetWidth = Math.Max(origRect.Width, neededWidth);
-                rect = AnchorRectWidth(origRect, targetWidth, alignment, safeLeft, safeRight);
-                double innerWidth = Math.Max(12, rect.Width - 6);
-                FormattedText singleFt = CreateOverlayText(overlay.TranslatedText, fontSize, innerWidth, fgBrush, typeface, flow, alignment);
-                fittedRect = FitRectHeight(rect, origRect, imageRect, singleFt.Height + 2, centerVertically: true);
-                formattedText = singleFt;
-                return true;
+                double fitScale = maxSingleLineWidth / unwrapped.Width;
+                fontSize = Math.Max(minFontSize, fontSize * Math.Min(0.98, fitScale * 0.98));
+                unwrapped = CreateOverlayText(overlay.TranslatedText, fontSize, double.PositiveInfinity, fgBrush, typeface, flow, TextAlignment.Left);
             }
 
-            // Expand to full safe width and let it wrap at original font size rather than shrinking the font.
-            rect = AnchorRectWidth(origRect, maxAvailWidth, alignment, safeLeft, safeRight);
+            double targetWidth = Math.Clamp(Math.Ceiling(unwrapped.Width) + 6, origRect.Width, maxAvailWidth);
+            rect = AnchorRectWidth(origRect, targetWidth, alignment, safeLeft, safeRight);
+            double innerWidth = Math.Max(1, rect.Width - 6);
+            FormattedText singleFt = CreateOverlayText(overlay.TranslatedText, fontSize, innerWidth, fgBrush, typeface, flow, alignment);
+
+            double maxAllowedHeight = Math.Max(origRect.Height, verticalSafeRect.Height);
+            double maxWrappedTextHeight = Math.Max(1, maxAllowedHeight - 4);
+            for (int attempt = 0; attempt < 3 && singleFt.Height > maxWrappedTextHeight && fontSize > minFontSize; attempt++)
+            {
+                double fitScale = maxWrappedTextHeight / singleFt.Height;
+                fontSize = Math.Max(minFontSize, fontSize * Math.Min(0.98, fitScale * 0.98));
+                singleFt = CreateOverlayText(overlay.TranslatedText, fontSize, innerWidth, fgBrush, typeface, flow, alignment);
+            }
+
+            double targetHeight = Math.Min(maxAllowedHeight, Math.Max(origRect.Height, singleFt.Height + 4));
+            rect = ExpandOverlayRectVertically(rect, origRect, verticalSafeRect, targetHeight);
+            fittedRect = ShiftOverlayUp(rect);
+            formattedText = singleFt;
+            return true;
         }
 
         double maxTextWidth = Math.Max(12, rect.Width - 6);
@@ -375,30 +668,85 @@ public class OCRPreview : Control
             }
         }
 
-        // Only shrink if the text block cannot fit the entire image canvas vertically.
-        while (ft.Height + 4 > imageRect.Height && fontSize > 8)
+        // Fit multi-line translations inside their source block as well. Keep the original
+        // vertical bounds so a wrapped translation cannot cover the next recognized line.
+        double maxTextHeight = Math.Max(1, rect.Height - 4);
+        for (int attempt = 0; attempt < 2 && ft.Height > maxTextHeight && fontSize > minFontSize; attempt++)
         {
-            fontSize = Math.Max(8, fontSize * 0.92);
+            double fitScale = maxTextHeight / ft.Height;
+            fontSize = Math.Max(minFontSize, fontSize * Math.Min(0.98, fitScale * 0.98));
             ft = CreateOverlayText(overlay.TranslatedText, fontSize, maxTextWidth, fgBrush, typeface, flow, alignment);
         }
 
-        bool singleVisualLine = overlay.IsSingleLine && ft.Height <= fontSize * 1.85;
-        fittedRect = FitRectHeight(rect, origRect, imageRect, ft.Height + (singleVisualLine ? 2 : 4), centerVertically: singleVisualLine);
+        fittedRect = ShiftOverlayUp(rect);
         formattedText = ft;
         return true;
     }
 
-    private static Rect FitRectHeight(Rect rect, Rect origRect, Rect imageRect, double neededHeight, bool centerVertically)
+    private static Rect ShiftOverlayUp(Rect rect)
     {
-        double targetHeight = Math.Min(imageRect.Height, Math.Max(rect.Height, neededHeight));
-        if (targetHeight <= rect.Height + 0.25)
+        double offset = Math.Min(2, rect.Height * 0.06);
+        return new Rect(rect.X, rect.Y - offset, rect.Width, rect.Height);
+    }
+
+    private static Rect ExpandOverlayRectVertically(Rect rect, Rect originalRect, Rect safeRect, double targetHeight)
+    {
+        double height = Math.Clamp(targetHeight, originalRect.Height, Math.Max(originalRect.Height, safeRect.Height));
+        double extraHeight = height - originalRect.Height;
+        if (extraHeight <= 0.5)
         {
             return rect;
         }
 
-        double y = centerVertically ? origRect.Center.Y - (targetHeight / 2.0) : rect.Y;
-        y = Math.Clamp(y, imageRect.Top, Math.Max(imageRect.Top, imageRect.Bottom - targetHeight));
-        return new Rect(rect.X, y, rect.Width, targetHeight);
+        double spaceAbove = Math.Max(0, originalRect.Top - safeRect.Top);
+        double spaceBelow = Math.Max(0, safeRect.Bottom - originalRect.Bottom);
+        double totalSpace = spaceAbove + spaceBelow;
+        double expandAbove = totalSpace > 0
+            ? extraHeight * Math.Clamp(spaceAbove / totalSpace, 0.5, 0.8)
+            : extraHeight * 0.5;
+        expandAbove = Math.Clamp(expandAbove, Math.Max(0, extraHeight - spaceBelow), Math.Min(extraHeight, spaceAbove));
+        double top = originalRect.Top - expandAbove;
+        top = Math.Clamp(top, safeRect.Top, Math.Max(safeRect.Top, safeRect.Bottom - height));
+        return new Rect(rect.X, top, rect.Width, height);
+    }
+
+    private static Rect GetOverlayVerticalSafeRect(
+        OCRTranslatedOverlay overlay,
+        IReadOnlyList<OCRTranslatedOverlay> overlays,
+        Rect imageRect,
+        double regionScale)
+    {
+        Rect currentRect = GetOverlayScreenRect(overlay, imageRect, regionScale);
+        double safeTop = imageRect.Top;
+        double safeBottom = imageRect.Bottom;
+
+        foreach (OCRTranslatedOverlay otherOverlay in overlays)
+        {
+            if (ReferenceEquals(overlay, otherOverlay))
+            {
+                continue;
+            }
+
+            Rect otherRect = GetOverlayScreenRect(otherOverlay, imageRect, regionScale);
+            double horizontalOverlap = Math.Min(currentRect.Right, otherRect.Right) - Math.Max(currentRect.Left, otherRect.Left);
+            if (horizontalOverlap < Math.Min(currentRect.Width, otherRect.Width) * 0.15)
+            {
+                continue;
+            }
+
+            if (otherRect.Bottom <= currentRect.Top + 1)
+            {
+                safeTop = Math.Max(safeTop, (otherRect.Bottom + currentRect.Top) / 2);
+            }
+            else if (otherRect.Top >= currentRect.Bottom - 1)
+            {
+                safeBottom = Math.Min(safeBottom, (currentRect.Bottom + otherRect.Top) / 2);
+            }
+        }
+
+        safeTop = Math.Min(safeTop, currentRect.Top);
+        safeBottom = Math.Max(safeBottom, currentRect.Bottom);
+        return new Rect(currentRect.X, safeTop, currentRect.Width, Math.Max(0, safeBottom - safeTop));
     }
 
     private static Rect AnchorRectWidth(Rect origRect, double targetWidth, TextAlignment alignment, double safeLeft, double safeRight)
@@ -434,6 +782,366 @@ public class OCRPreview : Control
         double clampedBottom = Math.Min(imageRect.Bottom, rect.Bottom);
 
         return new Rect(clampedLeft, clampedTop, Math.Max(0, clampedRight - clampedLeft), Math.Max(0, clampedBottom - clampedTop));
+    }
+
+    private static CurvedTextPath? BuildCurvedTextPath(
+        string sourceText,
+        IReadOnlyList<SKPoint[]> contours,
+        Rect imageRect,
+        double scale)
+    {
+        int count = contours.Count;
+        if (count < 4)
+        {
+            return null;
+        }
+
+        bool[] isWhitespace = new bool[count];
+        TextElementEnumerator sourceElements = StringInfo.GetTextElementEnumerator(sourceText);
+        for (int i = 0; i < count && sourceElements.MoveNext(); i++)
+        {
+            isWhitespace[i] = string.IsNullOrWhiteSpace(sourceElements.GetTextElement());
+        }
+
+        Point[] centers = new Point[count];
+        for (int i = 0; i < count; i++)
+        {
+            if (contours[i].Length < 4)
+            {
+                return null;
+            }
+
+            centers[i] = new Point(
+                imageRect.X + (contours[i].Average(point => point.X) * scale),
+                imageRect.Y + (contours[i].Average(point => point.Y) * scale));
+        }
+
+        SmoothCenterlineNoise(centers);
+
+        double[] halfWidths = new double[count];
+        double[] halfLengths = new double[count];
+        List<double> measuredHalfWidths = new(count);
+        int glyphCount = 0;
+        for (int i = 0; i < count; i++)
+        {
+            if (isWhitespace[i])
+            {
+                continue;
+            }
+
+            Vector tangent = GetCenterTangent(centers, i);
+            Vector normal = new(-tangent.Y, tangent.X);
+            double halfWidth = 0;
+            double halfLength = 0;
+            foreach (SKPoint point in contours[i])
+            {
+                double dx = point.X * scale - (centers[i].X - imageRect.X);
+                double dy = point.Y * scale - (centers[i].Y - imageRect.Y);
+                halfWidth = Math.Max(halfWidth, Math.Abs((dx * normal.X) + (dy * normal.Y)));
+                halfLength = Math.Max(halfLength, Math.Abs((dx * tangent.X) + (dy * tangent.Y)));
+            }
+
+            // Letter contours include generous crop padding for hit testing. Remove its projected
+            // contribution here so the ribbon follows the ink instead of becoming an oversized band.
+            // The contour's horizontal padding follows the unwarped text direction (tangent),
+            // while its vertical padding is across the glyph (normal), even on a curved arc.
+            double normalPadding = 12 * scale;
+            double tangentPadding = 20 * scale;
+            halfWidths[i] = Math.Max(2, halfWidth - normalPadding + 2.5);
+            halfLengths[i] = Math.Max(2, halfLength - tangentPadding + 2.0);
+            measuredHalfWidths.Add(halfWidths[i]);
+            glyphCount++;
+        }
+
+        if (glyphCount < 2)
+        {
+            return null;
+        }
+
+        // Per-character OCR masks can vary by a few pixels, which makes the ribbon bulge
+        // around one word and pinch around the next. Use a high, robust line-wide estimate
+        // so the background remains even while still covering the tallest ordinary glyphs.
+        measuredHalfWidths.Sort();
+        double medianHalfWidth = measuredHalfWidths[measuredHalfWidths.Count / 2];
+        int upperIndex = Math.Clamp((int)Math.Ceiling(measuredHalfWidths.Count * 0.90) - 1, 0, measuredHalfWidths.Count - 1);
+        double uniformHalfWidth = Math.Max(medianHalfWidth, measuredHalfWidths[upperIndex]) + 4.0;
+        Array.Fill(halfWidths, uniformHalfWidth);
+
+        for (int i = 0; i < count; i++)
+        {
+            if (!isWhitespace[i])
+            {
+                continue;
+            }
+
+            int left = i - 1;
+            while (left >= 0 && isWhitespace[left]) left--;
+            int right = i + 1;
+            while (right < count && isWhitespace[right]) right++;
+
+            if (left >= 0 && right < count)
+            {
+                double fraction = (i - left) / (double)(right - left);
+                halfLengths[i] = Lerp(halfLengths[left], halfLengths[right], fraction);
+            }
+            else if (left >= 0 || right < count)
+            {
+                int neighbor = left >= 0 ? left : right;
+                halfWidths[i] = halfWidths[neighbor];
+                halfLengths[i] = halfLengths[neighbor];
+            }
+        }
+
+        List<Point> curvePoints = [];
+        List<double> curveWidths = [];
+        for (int i = 0; i < count - 1; i++)
+        {
+            Point p0 = centers[Math.Max(0, i - 1)];
+            Point p1 = centers[i];
+            Point p2 = centers[i + 1];
+            Point p3 = centers[Math.Min(count - 1, i + 2)];
+            double segmentLength = Distance(p1, p2);
+            int steps = Math.Clamp((int)Math.Ceiling(segmentLength / 4.0), 2, 16);
+
+            for (int step = 0; step < steps; step++)
+            {
+                double t = step / (double)steps;
+                curvePoints.Add(CatmullRom(p0, p1, p2, p3, t));
+                curveWidths.Add(Lerp(halfWidths[i], halfWidths[i + 1], t));
+            }
+        }
+
+        curvePoints.Add(centers[^1]);
+        curveWidths.Add(halfWidths[^1]);
+        if (curvePoints.Count < 2)
+        {
+            return null;
+        }
+
+        Vector startTangent = Normalize(curvePoints[1] - curvePoints[0]);
+        Vector endTangent = Normalize(curvePoints[^1] - curvePoints[^2]);
+        curvePoints[0] = new Point(curvePoints[0].X - (startTangent.X * halfLengths[0]), curvePoints[0].Y - (startTangent.Y * halfLengths[0]));
+        curveWidths[0] = halfWidths[0];
+        curvePoints.Add(new Point(curvePoints[^1].X + (endTangent.X * halfLengths[^1]), curvePoints[^1].Y + (endTangent.Y * halfLengths[^1])));
+        curveWidths.Add(halfWidths[^1]);
+
+        CurvedSample[] samples = new CurvedSample[curvePoints.Count];
+        double totalLength = 0;
+        for (int i = 0; i < curvePoints.Count; i++)
+        {
+            Vector tangent = i == 0
+                ? Normalize(curvePoints[1] - curvePoints[0])
+                : i == curvePoints.Count - 1
+                    ? Normalize(curvePoints[^1] - curvePoints[^2])
+                    : Normalize(curvePoints[i + 1] - curvePoints[i - 1]);
+            if (i > 0)
+            {
+                totalLength += Distance(curvePoints[i - 1], curvePoints[i]);
+            }
+            samples[i] = new CurvedSample(curvePoints[i], tangent, curveWidths[i], totalLength);
+        }
+
+        return totalLength > 1 ? new CurvedTextPath(samples, totalLength, uniformHalfWidth * 2) : null;
+    }
+
+    private CurvedTextPath?[] GetCachedCurvedTextPaths(
+        IReadOnlyList<OCRTranslatedOverlay> overlays,
+        Rect imageRect,
+        double regionScale)
+    {
+        if (ReferenceEquals(_curvedPathCacheOverlays, overlays) &&
+            _curvedPathCacheImageRect == imageRect &&
+            _curvedPathCacheRegionScale.Equals(regionScale) &&
+            _curvedPathCache.Length == overlays.Count)
+        {
+            return _curvedPathCache;
+        }
+
+        CurvedTextPath?[] paths = new CurvedTextPath?[overlays.Count];
+        for (int i = 0; i < overlays.Count; i++)
+        {
+            OCRTranslatedOverlay overlay = overlays[i];
+            if (overlay.LetterContours is { Count: >= 4 } contours && !overlay.TranslatedText.Contains('\n'))
+            {
+                paths[i] = BuildCurvedTextPath(overlay.OriginalText, contours, imageRect, regionScale);
+            }
+        }
+
+        _curvedPathCacheOverlays = overlays;
+        _curvedPathCacheImageRect = imageRect;
+        _curvedPathCacheRegionScale = regionScale;
+        _curvedPathCache = paths;
+        return paths;
+    }
+
+    private static Vector GetCenterTangent(IReadOnlyList<Point> centers, int index)
+    {
+        Point previous = centers[Math.Max(0, index - 1)];
+        Point next = centers[Math.Min(centers.Count - 1, index + 1)];
+        return Normalize(next - previous);
+    }
+
+    private static void SmoothCenterlineNoise(Point[] centers)
+    {
+        if (centers.Length < 3)
+        {
+            return;
+        }
+
+        Point[] original = (Point[])centers.Clone();
+        for (int i = 1; i < original.Length - 1; i++)
+        {
+            Point previous = original[i - 1];
+            Point current = original[i];
+            Point next = original[i + 1];
+            Vector tangent = Normalize(next - previous);
+            Vector normal = new(-tangent.Y, tangent.X);
+            Point chordMidpoint = new((previous.X + next.X) * 0.5, (previous.Y + next.Y) * 0.5);
+            Vector deviation = current - chordMidpoint;
+            double normalOffset = (deviation.X * normal.X) + (deviation.Y * normal.Y);
+            double adjacentSpacing = Math.Min(Distance(previous, current), Distance(current, next));
+
+            // Only smooth short local bumps perpendicular to the detected path. Keep each
+            // glyph's position along the path and cap the correction so real curvature stays.
+            double correction = Math.Clamp(normalOffset * 0.35, -adjacentSpacing * 0.20, adjacentSpacing * 0.20);
+            centers[i] = new Point(current.X - (normal.X * correction), current.Y - (normal.Y * correction));
+        }
+    }
+
+    private static Vector Normalize(Vector value)
+    {
+        double length = Math.Sqrt((value.X * value.X) + (value.Y * value.Y));
+        return length > 1e-6 ? new Vector(value.X / length, value.Y / length) : new Vector(1, 0);
+    }
+
+    private static Point CatmullRom(Point p0, Point p1, Point p2, Point p3, double t)
+    {
+        double t2 = t * t;
+        double t3 = t2 * t;
+        double x = 0.5 * ((2 * p1.X) + ((-p0.X + p2.X) * t) + ((2 * p0.X - 5 * p1.X + 4 * p2.X - p3.X) * t2) + ((-p0.X + 3 * p1.X - 3 * p2.X + p3.X) * t3));
+        double y = 0.5 * ((2 * p1.Y) + ((-p0.Y + p2.Y) * t) + ((2 * p0.Y - 5 * p1.Y + 4 * p2.Y - p3.Y) * t2) + ((-p0.Y + 3 * p1.Y - 3 * p2.Y + p3.Y) * t3));
+        return new Point(x, y);
+    }
+
+    private static double Distance(Point first, Point second)
+    {
+        double dx = second.X - first.X;
+        double dy = second.Y - first.Y;
+        return Math.Sqrt((dx * dx) + (dy * dy));
+    }
+
+    private static double Lerp(double first, double second, double fraction) => first + ((second - first) * fraction);
+
+    private static CurvedSample SampleCurvedPath(CurvedTextPath path, double distance)
+    {
+        CurvedSample[] samples = path.Samples;
+        distance = Math.Clamp(distance, 0, path.Length);
+        int low = 1;
+        int high = samples.Length - 1;
+        while (low < high)
+        {
+            int middle = low + ((high - low) / 2);
+            if (samples[middle].Distance < distance) low = middle + 1;
+            else high = middle;
+        }
+
+        CurvedSample first = samples[low - 1];
+        CurvedSample second = samples[low];
+        double segmentLength = second.Distance - first.Distance;
+        double fraction = segmentLength > 1e-6 ? (distance - first.Distance) / segmentLength : 0;
+        Point center = new(
+            Lerp(first.Center.X, second.Center.X, fraction),
+            Lerp(first.Center.Y, second.Center.Y, fraction));
+        Vector tangent = Normalize(new Vector(
+            Lerp(first.Tangent.X, second.Tangent.X, fraction),
+            Lerp(first.Tangent.Y, second.Tangent.Y, fraction)));
+        double halfWidth = Lerp(first.HalfWidth, second.HalfWidth, fraction);
+        return new CurvedSample(center, tangent, halfWidth, distance);
+    }
+
+    private static void DrawCurvedTextPatch(DrawingContext context, IBrush brush, CurvedTextPath path)
+    {
+        if (path.Samples.Length < 4)
+        {
+            return;
+        }
+
+        List<Point> upperEdge = new(path.Samples.Length);
+        List<Point> lowerEdge = new(path.Samples.Length);
+        foreach (CurvedSample sample in path.Samples)
+        {
+            Vector normal = new(-sample.Tangent.Y, sample.Tangent.X);
+            upperEdge.Add(new Point(sample.Center.X + (normal.X * sample.HalfWidth), sample.Center.Y + (normal.Y * sample.HalfWidth)));
+            lowerEdge.Add(new Point(sample.Center.X - (normal.X * sample.HalfWidth), sample.Center.Y - (normal.Y * sample.HalfWidth)));
+        }
+
+        StreamGeometry geometry = new();
+        using (StreamGeometryContext outline = geometry.Open())
+        {
+            outline.BeginFigure(upperEdge[0], true);
+            for (int i = 1; i < upperEdge.Count; i++) outline.LineTo(upperEdge[i]);
+            for (int i = lowerEdge.Count - 1; i >= 0; i--) outline.LineTo(lowerEdge[i]);
+            outline.EndFigure(true);
+        }
+
+        context.DrawGeometry(brush, new Pen(brush, 2, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round), geometry);
+    }
+
+    private static void DrawCurvedOverlayText(DrawingContext context, OCRTranslatedOverlay overlay, CurvedTextPath path, double regionScale)
+    {
+        List<string> elements = [];
+        TextElementEnumerator enumerator = StringInfo.GetTextElementEnumerator(overlay.TranslatedText);
+        while (enumerator.MoveNext()) elements.Add(enumerator.GetTextElement());
+        if (elements.Count == 0 || path.Length <= 0)
+        {
+            return;
+        }
+
+        Typeface typeface = new(FontFamily.Default, FontStyle.Normal, overlay.IsBold ? FontWeight.Bold : FontWeight.Normal);
+        FlowDirection flow = overlay.IsRightToLeft ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+        SolidColorBrush brush = new(overlay.ForegroundColor);
+        double fontSize = Math.Clamp(Math.Min(overlay.BaseFontSize * regionScale, path.GlyphHeight * 1.05), 1, 256);
+        List<FormattedText> formattedElements = elements
+            .Select(element => CreateOverlayText(element, fontSize, double.PositiveInfinity, brush, typeface, flow, TextAlignment.Center))
+            .ToList();
+        double translatedWidth = formattedElements.Sum(element => element.WidthIncludingTrailingWhitespace);
+        if (translatedWidth > path.Length)
+        {
+            fontSize = Math.Max(1, fontSize * (path.Length / translatedWidth));
+            formattedElements = elements
+                .Select(element => CreateOverlayText(element, fontSize, double.PositiveInfinity, brush, typeface, flow, TextAlignment.Center))
+                .ToList();
+        }
+
+        double glyphRunWidth = formattedElements.Sum(element => element.WidthIncludingTrailingWhitespace);
+        double availableTracking = Math.Max(0, path.Length - glyphRunWidth);
+        double tracking = elements.Count > 1
+            ? Math.Min(availableTracking / (elements.Count - 1), fontSize * 0.3)
+            : 0;
+        double laidOutWidth = glyphRunWidth + (tracking * Math.Max(0, elements.Count - 1));
+        double startOffset = Math.Max(0, (path.Length - laidOutWidth) / 2);
+        double position = 0;
+        for (int i = 0; i < elements.Count; i++)
+        {
+            double advance = formattedElements[i].WidthIncludingTrailingWhitespace;
+            double centerDistance = position + (i * tracking) + (advance / 2);
+            position += advance;
+            if (string.IsNullOrWhiteSpace(elements[i]))
+            {
+                continue;
+            }
+
+            double distance = startOffset + centerDistance;
+            double fraction = path.Length <= 0 ? 0.5 : distance / path.Length;
+            if (overlay.IsRightToLeft) fraction = 1 - fraction;
+            CurvedSample sample = SampleCurvedPath(path, fraction * path.Length);
+            double angle = Math.Atan2(sample.Tangent.Y, sample.Tangent.X) + (overlay.IsRightToLeft ? Math.PI : 0);
+            FormattedText glyph = formattedElements[i];
+            using (context.PushTransform(new Matrix(Math.Cos(angle), Math.Sin(angle), -Math.Sin(angle), Math.Cos(angle), sample.Center.X, sample.Center.Y)))
+            {
+                context.DrawText(glyph, new Point(-glyph.Width / 2, -glyph.Height / 2));
+            }
+        }
     }
 
     private static FormattedText CreateOverlayText(
@@ -745,18 +1453,52 @@ public class OCRPreview : Control
         }
 
         double regionScale = scale / GetPixelScale(source);
-        foreach (OCRTranslatedOverlay overlay in overlays)
+        try
         {
-            Rect rect = TryFitOverlayLayout(overlay, imageRect, regionScale, Brushes.Transparent, out Rect fitted, out _)
-                ? fitted
-                : GetOverlayScreenRect(overlay, imageRect, regionScale);
-            if (rect.Contains(point))
+            Point imagePoint = new((point.X - imageRect.X) / regionScale, (point.Y - imageRect.Y) / regionScale);
+            foreach (OCRTranslatedOverlay overlay in overlays)
             {
-                return overlay;
+                if (overlay.LetterContours is { Count: >= 4 } contours)
+                {
+                    if (contours.Any(contour => IsPointInsidePolygon(contour, (float)imagePoint.X, (float)imagePoint.Y)))
+                    {
+                        return overlay;
+                    }
+                    continue;
+                }
+
+                Rect verticalSafeRect = GetOverlayVerticalSafeRect(overlay, overlays, imageRect, regionScale);
+                Rect rect = TryFitOverlayLayout(overlay, imageRect, regionScale, verticalSafeRect, Brushes.Transparent, out Rect fitted, out _)
+                    ? fitted
+                    : GetOverlayScreenRect(overlay, imageRect, regionScale);
+                if (rect.Contains(point))
+                {
+                    return overlay;
+                }
             }
+        }
+        catch (Exception ex)
+        {
+            ToolsDiagnostics.ReportWarning(nameof(OCRPreview), "Failed to hit-test OCR translation overlays.", ex);
         }
 
         return null;
+    }
+
+    private static bool IsPointInsidePolygon(IReadOnlyList<SKPoint> points, float x, float y)
+    {
+        if (points.Count < 3) return false;
+        bool inside = false;
+        for (int i = 0, j = points.Count - 1; i < points.Count; j = i++)
+        {
+            SKPoint a = points[j];
+            SKPoint b = points[i];
+            if ((a.Y > y) != (b.Y > y) && x < (((b.X - a.X) * (y - a.Y) / (b.Y - a.Y)) + a.X))
+            {
+                inside = !inside;
+            }
+        }
+        return inside;
     }
 
     private OCRTextRegion? HitTestRegion(Point point)
@@ -774,13 +1516,60 @@ public class OCRPreview : Control
 
         foreach (OCRTextRegion region in regions)
         {
-            if (region.Bounds.Contains((float)imagePoint.X, (float)imagePoint.Y))
+            if (ContainsRegionPoint(region, (float)imagePoint.X, (float)imagePoint.Y))
             {
                 return region;
             }
         }
 
         return null;
+    }
+
+    private static bool ContainsRegionPoint(OCRTextRegion region, float x, float y)
+    {
+        SKRect bounds = region.Bounds;
+        const float edgeTolerance = 0.5f;
+        if (x < bounds.Left - edgeTolerance || x > bounds.Right + edgeTolerance ||
+            y < bounds.Top - edgeTolerance || y > bounds.Bottom + edgeTolerance)
+        {
+            return false;
+        }
+
+        SKPoint[] points = region.Points;
+        if (points.Length < 3)
+        {
+            return true;
+        }
+
+        bool inside = false;
+        for (int i = 0, j = points.Length - 1; i < points.Length; j = i++)
+        {
+            SKPoint a = points[j];
+            SKPoint b = points[i];
+            float dx = b.X - a.X;
+            float dy = b.Y - a.Y;
+            float lengthSquared = (dx * dx) + (dy * dy);
+
+            if (lengthSquared > 0f)
+            {
+                float projection = (((x - a.X) * dx) + ((y - a.Y) * dy)) / lengthSquared;
+                if (projection is >= 0f and <= 1f)
+                {
+                    float cross = ((x - a.X) * dy) - ((y - a.Y) * dx);
+                    if ((cross * cross) <= (edgeTolerance * edgeTolerance * lengthSquared))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            if ((a.Y > y) != (b.Y > y) && x < (((b.X - a.X) * (y - a.Y) / (b.Y - a.Y)) + a.X))
+            {
+                inside = !inside;
+            }
+        }
+
+        return inside;
     }
 
     private bool TryGetImageRect(Bitmap source, out Rect imageRect, out double scale)

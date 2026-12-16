@@ -227,10 +227,35 @@ public static partial class OCRTranslationService
 
         for (int i = 0; i < activeIndices.Count; i++)
         {
-            output[activeIndices[i]] = i < translated.Count ? translated[i] : activeTexts[i];
+            string translatedText = i < translated.Count ? translated[i] : activeTexts[i];
+            output[activeIndices[i]] = PreserveStraightDoubleQuotes(activeTexts[i], translatedText);
         }
 
         return output;
+    }
+
+    private static string PreserveStraightDoubleQuotes(string source, string translated)
+    {
+        if (!source.Contains('"') || string.IsNullOrEmpty(translated))
+        {
+            return translated;
+        }
+
+        return translated
+            .Replace('“', '"')
+            .Replace('”', '"')
+            .Replace('„', '"')
+            .Replace('‟', '"')
+            .Replace('«', '"')
+            .Replace('»', '"')
+            .Replace('〝', '"')
+            .Replace('〞', '"')
+            .Replace('〟', '"')
+            .Replace('「', '"')
+            .Replace('」', '"')
+            .Replace('『', '"')
+            .Replace('』', '"')
+            .Replace('＂', '"');
     }
 
     private static bool ContainsAny(string text, params string[] needles)

@@ -26,6 +26,7 @@
 using Avalonia.Media;
 using ShareX.OCR;
 using SkiaSharp;
+using System.Globalization;
 using System.Text;
 
 namespace ShareX.Tools;
@@ -42,7 +43,15 @@ public sealed record OCRTranslatedOverlay(
     bool IsBold = false,
     bool IsSingleLine = true,
     float SafeLeft = 0f,
-    float SafeRight = 0f);
+    float SafeRight = 0f,
+    IReadOnlyList<Color>? BackgroundGradient = null,
+    SKRect? BackgroundGradientBounds = null,
+    IReadOnlyList<SKPoint[]>? LetterContours = null,
+    SKPoint? BackgroundGradientStart = null,
+    SKPoint? BackgroundGradientEnd = null,
+    bool SkipOverlay = false,
+    float RotationAngle = 0f,
+    IReadOnlyList<SKPoint[]>? SelectionPolygons = null);
 
 internal sealed record OCRTranslationBlock(
     SKRect Bounds,
@@ -57,21 +66,43 @@ internal sealed record OCRTranslationBlock(
     bool IsBold,
     bool IsSingleLine,
     float SafeLeft,
-    float SafeRight);
+    float SafeRight,
+    IReadOnlyList<Color>? BackgroundGradient,
+    SKRect? BackgroundGradientBounds,
+    IReadOnlyList<SKPoint[]>? LetterContours,
+    SKPoint? BackgroundGradientStart = null,
+    SKPoint? BackgroundGradientEnd = null,
+    bool SkipOverlay = false,
+    float RotationAngle = 0f,
+    IReadOnlyList<SKPoint[]>? SelectionPolygons = null);
 
 internal static class OCRTranslationOverlayBuilder
 {
+    private readonly record struct BackgroundPixelSample(Color Color, double TextureVariance);
+
+    private readonly record struct TextRegionAxis(SKPoint Start, SKPoint End, SKPoint Normal, float HalfThickness);
+
     private sealed class MutableBlock
     {
         public SKRect Bounds;
+        public IReadOnlyList<SKPoint[]>? LetterContours;
         public string Text = string.Empty;
         public float FontSize;
+        public float GeometryFontSize;
         public bool StartsParagraph;
         public bool SameRow;
         public bool IsMultiColumnRow;
         public bool IsVerticalSource;
         public Color Background;
         public Color Foreground;
+        public float InkDensity;
+        public IReadOnlyList<Color>? BackgroundGradient;
+        public SKRect? BackgroundGradientBounds;
+        public SKPoint? BackgroundGradientStart;
+        public SKPoint? BackgroundGradientEnd;
+        public bool SkipOverlay;
+        public float RotationAngle;
+        public IReadOnlyList<SKPoint[]>? SelectionPolygons;
         public List<SKRect> LineBounds = [];
     }
 
@@ -93,60 +124,86 @@ internal static class OCRTranslationOverlayBuilder
         int verticalCount = result.Lines.Count(line => line.Bounds.Height > line.Bounds.Width * 1.5f && line.Text.Length >= 2);
         bool isVertical = verticalCount * 2 >= result.Lines.Count;
 
-        List<(SKRect Bounds, string Text, float FontSize, bool StartsParagraph, bool SameRow, bool MultiCol, bool MergeableParagraph)> rawBlocks =
+        List<(SKRect Bounds, string Text, float FontSize, bool StartsParagraph, bool SameRow, bool MultiCol)> rawBlocks =
             isVertical ? BuildVerticalRawBlocks(result) : BuildHorizontalRawBlocks(result, sourceBitmap);
 
-        List<MutableBlock> merged = [];
-        for (int i = 0; i < rawBlocks.Count; i++)
+        // Keep each OCR row as its own translation block. Joining nearby rows can change the
+        // recognized line count and place a translation over the wrong source row.
+        List<MutableBlock> overlayBlocks = new(rawBlocks.Count);
+        foreach (var cur in rawBlocks)
         {
-            var cur = rawBlocks[i];
+            OCRTextRegion[] sourceRegions = result.Lines
+                .Where(line => line.Regions is { Count: > 0 })
+                .SelectMany(line => line.Regions!)
+                .Where(region => region.Bounds.Right >= cur.Bounds.Left && region.Bounds.Left <= cur.Bounds.Right &&
+                    region.Bounds.Bottom >= cur.Bounds.Top && region.Bounds.Top <= cur.Bounds.Bottom)
+                .OrderByDescending(region => region.Bounds.Width * region.Bounds.Height)
+                .ToArray();
+            IReadOnlyList<SKPoint[]>? letterContours = sourceRegions
+                .Select(region => region.LetterContours)
+                .FirstOrDefault(contours => contours is { Count: >= 4 });
             (Color curBg, Color curFg) = SampleColors(sourceBitmap, cur.Bounds);
-
-            if (cur.MergeableParagraph && merged.Count > 0 && !cur.StartsParagraph && !cur.SameRow)
+            Color[]? regionGradient = SampleTextRegionBackgroundGradient(sourceBitmap, sourceRegions, letterContours,
+                out SKPoint? gradientStart, out SKPoint? gradientEnd);
+            bool useRegionGradient = regionGradient is { Length: >= 2 } && HasVisibleColorVariation(regionGradient);
+            if (useRegionGradient)
             {
-                MutableBlock prev = merged[^1];
-                if (!prev.SameRow && !prev.IsMultiColumnRow &&
-                    CanMergeParagraphBlocks(prev, cur, curBg, isVertical, imageWidth))
-                {
-                    prev.Bounds.Union(cur.Bounds);
-                    prev.Text = JoinParagraphLines(prev.Text, cur.Text);
-                    prev.FontSize = ((prev.FontSize * prev.LineBounds.Count) + cur.FontSize) / (prev.LineBounds.Count + 1);
-                    prev.LineBounds.Add(cur.Bounds);
-                    (prev.Background, prev.Foreground) = SampleColors(sourceBitmap, prev.Bounds);
-                    continue;
-                }
+                curBg = AverageColor(regionGradient!);
             }
+            float inkDensity = MeasureInkDensity(sourceBitmap, cur.Bounds, curBg, curFg);
+            float fontSize = isVertical
+                ? Math.Max(cur.FontSize, EstimateCurvedOrRotatedFontSize(letterContours, cur.Text, cur.FontSize))
+                : EstimateHorizontalFontSize(sourceBitmap, cur.Bounds, cur.FontSize, curBg, curFg, cur.Text);
 
-            merged.Add(new MutableBlock
+            overlayBlocks.Add(new MutableBlock
             {
                 Bounds = cur.Bounds,
+                LetterContours = letterContours,
                 Text = cur.Text,
-                FontSize = cur.FontSize,
+                FontSize = fontSize,
+                GeometryFontSize = cur.FontSize,
                 StartsParagraph = cur.StartsParagraph,
                 SameRow = cur.SameRow,
                 IsMultiColumnRow = cur.MultiCol,
                 IsVerticalSource = isVertical,
                 Background = curBg,
                 Foreground = curFg,
+                InkDensity = inkDensity,
+                BackgroundGradient = useRegionGradient ? regionGradient : null,
+                BackgroundGradientBounds = useRegionGradient ? cur.Bounds : null,
+                BackgroundGradientStart = useRegionGradient ? gradientStart : null,
+                BackgroundGradientEnd = useRegionGradient ? gradientEnd : null,
+                SkipOverlay = sourceRegions.Any(region => region.IsCurved),
+                RotationAngle = GetTextRotationAngle(sourceRegions),
+                SelectionPolygons = sourceRegions.Select(region => region.Points).ToArray(),
                 LineBounds = [cur.Bounds]
             });
         }
 
-        NormalizeBlockFontSizes(merged);
+        if (!isVertical)
+        {
+            SetParagraphBackgrounds(overlayBlocks, sourceBitmap);
+        }
+
+        NormalizeAdjacentLineFontSizes(overlayBlocks);
+        NormalizeParagraphFontSizes(overlayBlocks);
 
         // Compute median font size for heading boldness detection.
-        List<float> sizes = [.. merged.Select(b => b.FontSize).OrderBy(s => s)];
+        List<float> sizes = [.. overlayBlocks.Select(b => b.FontSize).OrderBy(s => s)];
         float medianFontSize = sizes.Count > 0 ? sizes[sizes.Count / 2] : 16f;
 
-        TextAlignment[] alignments = DetectAlignments(merged, imageWidth, isRtlTarget);
-        List<OCRTranslationBlock> finalBlocks = new(merged.Count);
+        TextAlignment[] alignments = DetectAlignments(overlayBlocks, imageWidth, isRtlTarget);
+        List<OCRTranslationBlock> finalBlocks = new(overlayBlocks.Count);
 
-        for (int i = 0; i < merged.Count; i++)
+        for (int i = 0; i < overlayBlocks.Count; i++)
         {
-            MutableBlock b = merged[i];
-            (float safeLeft, float safeRight) = ComputeSafeHorizontalRange(merged, i, imageWidth);
+            MutableBlock b = overlayBlocks[i];
+            (float safeLeft, float safeRight) = ComputeSafeHorizontalRange(overlayBlocks, i, imageWidth);
             bool isSingleLine = !b.IsVerticalSource && b.LineBounds.Count == 1;
-            bool isBold = sizes.Count >= 3 && b.FontSize >= medianFontSize * 1.18f;
+            bool isBold = (sizes.Count >= 3 && b.FontSize >= medianFontSize * 1.18f &&
+                HasBoldGlyphStrokes(b.Text, b.InkDensity, b.Bounds.Height)) ||
+                IsVisuallyBold(b, overlayBlocks) ||
+                (IsChromaticEmphasis(b.Foreground) && b.InkDensity >= 0.12f);
 
             finalBlocks.Add(new OCRTranslationBlock(
                 b.Bounds,
@@ -161,10 +218,562 @@ internal static class OCRTranslationOverlayBuilder
                 isBold,
                 isSingleLine,
                 safeLeft,
-                safeRight));
+                safeRight,
+                b.BackgroundGradient,
+                b.BackgroundGradientBounds,
+                b.LetterContours,
+                b.BackgroundGradientStart,
+                b.BackgroundGradientEnd,
+                b.SkipOverlay,
+                b.RotationAngle,
+                b.SelectionPolygons));
         }
 
         return finalBlocks;
+    }
+
+    private static float GetTextRotationAngle(IReadOnlyList<OCRTextRegion> regions)
+    {
+        foreach (OCRTextRegion region in regions)
+        {
+            if (!TryGetTextRegionAxis(region.Points, out TextRegionAxis axis))
+            {
+                continue;
+            }
+
+            float angle = MathF.Atan2(axis.End.Y - axis.Start.Y, axis.End.X - axis.Start.X) * (180f / MathF.PI);
+            while (angle > 90f) angle -= 180f;
+            while (angle < -90f) angle += 180f;
+            if (MathF.Abs(angle) > 89f)
+            {
+                angle = -90f;
+            }
+            if (MathF.Abs(angle) >= 12f)
+            {
+                return angle;
+            }
+        }
+
+        return 0f;
+    }
+
+    private static bool IsVisuallyBold(MutableBlock block, List<MutableBlock> blocks)
+    {
+        List<MutableBlock> colorStyledPeers = [block];
+        foreach (MutableBlock candidate in blocks)
+        {
+            if (ReferenceEquals(block, candidate))
+            {
+                continue;
+            }
+
+            float verticalOverlap = Math.Min(block.Bounds.Bottom, candidate.Bounds.Bottom) -
+                Math.Max(block.Bounds.Top, candidate.Bounds.Top);
+            float minHeight = Math.Max(1f, Math.Min(block.Bounds.Height, candidate.Bounds.Height));
+            bool sameVisualRow = verticalOverlap >= minHeight * 0.55f;
+            bool hasDistinctColor = ColorDistanceSquared(block.Foreground, candidate.Foreground) >= 55 * 55;
+            if (sameVisualRow && hasDistinctColor)
+            {
+                colorStyledPeers.Add(candidate);
+            }
+        }
+
+        if (colorStyledPeers.Count > 1)
+        {
+            float minDensity = colorStyledPeers.Min(peer => peer.InkDensity);
+            float maxDensity = colorStyledPeers.Max(peer => peer.InkDensity);
+            if (minDensity > 0f && maxDensity / minDensity >= 1.15f)
+            {
+                return block.InkDensity >= maxDensity * 0.92f &&
+                    HasBoldGlyphStrokes(block.Text, block.InkDensity, block.Bounds.Height);
+            }
+
+            // When distinctly colored parts have similar stroke density, don't make the whole
+            // line bold simply because its font or background has a high ink coverage.
+            return block.InkDensity >= 0.205f &&
+                HasBoldGlyphStrokes(block.Text, block.InkDensity, block.Bounds.Height);
+        }
+
+        return HasBoldGlyphStrokes(block.Text, block.InkDensity, block.Bounds.Height);
+    }
+
+    private static bool IsChromaticEmphasis(Color color)
+    {
+        int maximum = Math.Max(color.R, Math.Max(color.G, color.B));
+        int minimum = Math.Min(color.R, Math.Min(color.G, color.B));
+        return maximum - minimum >= 32;
+    }
+
+    private static void NormalizeAdjacentLineFontSizes(List<MutableBlock> blocks)
+    {
+        for (int i = 0; i < blocks.Count; i++)
+        {
+            MutableBlock current = blocks[i];
+            List<float> peerSizes = [];
+            foreach (int neighborIndex in new[] { i - 1, i + 1 })
+            {
+                if ((uint)neighborIndex >= (uint)blocks.Count)
+                {
+                    continue;
+                }
+
+                MutableBlock neighbor = blocks[neighborIndex];
+                float heightRatio = current.Bounds.Height / Math.Max(1f, neighbor.Bounds.Height);
+                float verticalGap = neighbor.Bounds.Top >= current.Bounds.Top
+                    ? neighbor.Bounds.Top - current.Bounds.Bottom
+                    : current.Bounds.Top - neighbor.Bounds.Bottom;
+                float maxGap = Math.Max(current.Bounds.Height, neighbor.Bounds.Height) * 1.6f;
+                if (current.IsMultiColumnRow || neighbor.IsMultiColumnRow || heightRatio is < 0.67f or > 1.5f ||
+                    verticalGap > maxGap || current.StartsParagraph && neighbor.Bounds.Top > current.Bounds.Top)
+                {
+                    continue;
+                }
+
+                peerSizes.Add(neighbor.FontSize * (current.Text.EnumerateRunes().Count() <= 8 ? 1f : heightRatio));
+            }
+
+            if (peerSizes.Count > 0)
+            {
+                float peerSize = MedianFloat(peerSizes);
+                bool shortContinuation = current.Text.EnumerateRunes().Count() <= 8;
+                if (current.FontSize < peerSize * (shortContinuation ? 0.95f : 0.72f))
+                {
+                    current.FontSize = peerSize;
+                }
+            }
+        }
+    }
+
+    private static void NormalizeParagraphFontSizes(List<MutableBlock> blocks)
+    {
+        int start = 0;
+        while (start < blocks.Count)
+        {
+            int end = start + 1;
+            while (end < blocks.Count && CanShareParagraphBackground(blocks[end - 1], blocks[end]))
+            {
+                end++;
+            }
+
+            int count = end - start;
+            if (count >= 2)
+            {
+                List<MutableBlock> paragraph = blocks.Skip(start).Take(count).ToList();
+                float medianHeight = MedianFloat([.. paragraph.Select(block => block.Bounds.Height)]);
+                float minHeight = paragraph.Min(block => block.Bounds.Height);
+                float maxHeight = paragraph.Max(block => block.Bounds.Height);
+                float minEstimatedSize = paragraph.Min(block => block.FontSize);
+                float maxEstimatedSize = paragraph.Max(block => block.FontSize);
+
+                // Only normalize rows when their source boxes indicate one consistent text size.
+                // OCR ink sampling can overestimate a line with more outlined/antialiased pixels;
+                // do not let that make the translated line visibly larger than its peers.
+                bool consistentLineHeight = medianHeight > 0f && minHeight >= medianHeight * 0.82f &&
+                    maxHeight <= medianHeight * 1.18f && minEstimatedSize > 0f &&
+                    maxEstimatedSize <= minEstimatedSize * 1.35f;
+                if (consistentLineHeight)
+                {
+                    // Prefer the consistent line-box estimate over ink height here: glyph case
+                    // and outlines change the measured ink even when the source used one font size.
+                    List<float> fontSizes = [.. paragraph.Select(block => block.GeometryFontSize).OrderBy(size => size)];
+                    int middle = fontSizes.Count / 2;
+                    float medianFontSize = fontSizes.Count % 2 == 0
+                        ? (fontSizes[middle - 1] + fontSizes[middle]) * 0.5f
+                        : fontSizes[middle];
+
+                    for (int i = start; i < end; i++)
+                    {
+                        MutableBlock block = blocks[i];
+                        if (block.Bounds.Height >= medianHeight * 0.85f &&
+                            block.Bounds.Height <= medianHeight * 1.15f)
+                        {
+                            // Estimate one text size for rows with matching source line heights.
+                            block.FontSize = medianFontSize;
+                        }
+                    }
+                }
+            }
+
+            start = end;
+        }
+    }
+
+    private static void SetParagraphBackgrounds(List<MutableBlock> blocks, SKBitmap? bitmap)
+    {
+        int start = 0;
+        while (start < blocks.Count)
+        {
+            int end = start + 1;
+            while (end < blocks.Count && CanShareParagraphBackground(blocks[end - 1], blocks[end]))
+            {
+                end++;
+            }
+
+            SKRect paragraphBounds = blocks[start].Bounds;
+            for (int i = start + 1; i < end; i++)
+            {
+                paragraphBounds.Union(blocks[i].Bounds);
+            }
+
+            Color[]? gradient = SampleParagraphBackgroundGradient(bitmap, blocks, start, end, paragraphBounds);
+            if (gradient != null)
+            {
+                if (blocks.Skip(start).Take(end - start).Any(block => block.BackgroundGradient is not null))
+                {
+                    start = end;
+                    continue;
+                }
+
+                Color sharedColor = AverageColor(gradient);
+                bool useGradient = HasVisibleColorVariation(gradient);
+
+                for (int i = start; i < end; i++)
+                {
+                    blocks[i].Background = sharedColor;
+                    if (useGradient)
+                    {
+                        blocks[i].BackgroundGradient = gradient;
+                        blocks[i].BackgroundGradientBounds = paragraphBounds;
+                    }
+                }
+            }
+
+            start = end;
+        }
+    }
+
+    private static Color[]? SampleParagraphBackgroundGradient(
+        SKBitmap? bitmap,
+        List<MutableBlock> blocks,
+        int start,
+        int end,
+        SKRect paragraphBounds)
+    {
+        if (bitmap == null || bitmap.Width <= 0 || bitmap.Height <= 0)
+        {
+            return null;
+        }
+
+        const int stopCount = 13;
+        int x0 = Math.Clamp((int)MathF.Floor(paragraphBounds.Left) - 3, 0, bitmap.Width - 1);
+        int x1 = Math.Clamp((int)MathF.Ceiling(paragraphBounds.Right) + 3, x0, bitmap.Width - 1);
+        List<int> sampleRows = [];
+
+        for (int i = start; i < end; i++)
+        {
+            SKRect bounds = blocks[i].Bounds;
+            int top = Math.Clamp((int)MathF.Floor(bounds.Top) - 3, 0, bitmap.Height - 1);
+            int bottom = Math.Clamp((int)MathF.Ceiling(bounds.Bottom) + 3, top, bitmap.Height - 1);
+            for (int offset = 0; offset < 3; offset++)
+            {
+                sampleRows.Add(Math.Clamp(top + offset, 0, bitmap.Height - 1));
+                sampleRows.Add(Math.Clamp(bottom - offset, 0, bitmap.Height - 1));
+            }
+        }
+
+        int stopRadius = Math.Max(0, (x1 - x0) / (stopCount * 12));
+        Color[] colors = new Color[stopCount];
+        for (int stop = 0; stop < stopCount; stop++)
+        {
+            float t = stop / (float)(stopCount - 1);
+            int centerX = (int)MathF.Round(x0 + ((x1 - x0) * t));
+            List<byte> reds = [];
+            List<byte> greens = [];
+            List<byte> blues = [];
+
+            for (int x = Math.Max(x0, centerX - stopRadius); x <= Math.Min(x1, centerX + stopRadius); x++)
+            {
+                foreach (int y in sampleRows)
+                {
+                    SKColor pixel = bitmap.GetPixel(x, y);
+                    if (pixel.Alpha >= 200)
+                    {
+                        reds.Add(pixel.Red);
+                        greens.Add(pixel.Green);
+                        blues.Add(pixel.Blue);
+                    }
+                }
+            }
+
+            colors[stop] = reds.Count > 0
+                ? Color.FromRgb(MedianByte(reds), MedianByte(greens), MedianByte(blues))
+                : stop > 0 ? colors[stop - 1] : blocks[start].Background;
+        }
+
+        return colors;
+    }
+
+    private static Color[]? SampleTextRegionBackgroundGradient(
+        SKBitmap? bitmap,
+        IReadOnlyList<OCRTextRegion> regions,
+        IReadOnlyList<SKPoint[]>? letterContours,
+        out SKPoint? gradientStart,
+        out SKPoint? gradientEnd)
+    {
+        gradientStart = null;
+        gradientEnd = null;
+        if (bitmap == null || bitmap.Width <= 0 || bitmap.Height <= 0)
+        {
+            return null;
+        }
+
+        if (letterContours is { Count: >= 4 })
+        {
+            SKPoint[] centers = letterContours.Select(contour =>
+                new SKPoint(contour.Average(point => point.X), contour.Average(point => point.Y))).ToArray();
+            if (centers.Length >= 4)
+            {
+                gradientStart = centers[0];
+                gradientEnd = centers[^1];
+                BackgroundPixelSample?[] positiveSide = new BackgroundPixelSample?[13];
+                BackgroundPixelSample?[] negativeSide = new BackgroundPixelSample?[13];
+
+                for (int stop = 0; stop < positiveSide.Length; stop++)
+                {
+                    double position = (stop / (double)(positiveSide.Length - 1)) * (centers.Length - 1);
+                    int index = Math.Clamp((int)Math.Round(position), 0, centers.Length - 1);
+                    int previous = Math.Max(0, index - 1);
+                    int next = Math.Min(centers.Length - 1, index + 1);
+                    SKPoint center = centers[index];
+                    SKPoint tangent = NormalizePoint(new SKPoint(centers[next].X - centers[previous].X, centers[next].Y - centers[previous].Y));
+                    SKPoint normal = new(-tangent.Y, tangent.X);
+                    float halfThickness = GetContourHalfThickness(letterContours[index], center, normal);
+                    float offset = Math.Max(4f, halfThickness + 2f);
+                    positiveSide[stop] = SampleBackgroundPixel(bitmap,
+                        new SKPoint(center.X + (normal.X * offset), center.Y + (normal.Y * offset)), tangent, normal);
+                    negativeSide[stop] = SampleBackgroundPixel(bitmap,
+                        new SKPoint(center.X - (normal.X * offset), center.Y - (normal.Y * offset)), tangent, normal);
+                }
+
+                return SelectSmootherBackgroundSide(positiveSide, negativeSide);
+            }
+        }
+
+        if (regions.Count == 0 || regions[0].Points.Length < 4 || !TryGetTextRegionAxis(regions[0].Points, out TextRegionAxis axis))
+        {
+            return null;
+        }
+
+        gradientStart = axis.Start;
+        gradientEnd = axis.End;
+        BackgroundPixelSample?[] positive = new BackgroundPixelSample?[13];
+        BackgroundPixelSample?[] negative = new BackgroundPixelSample?[13];
+        SKPoint axisVector = NormalizePoint(new SKPoint(axis.End.X - axis.Start.X, axis.End.Y - axis.Start.Y));
+        for (int stop = 0; stop < positive.Length; stop++)
+        {
+            float fraction = stop / (float)(positive.Length - 1);
+            SKPoint center = new(
+                axis.Start.X + ((axis.End.X - axis.Start.X) * fraction),
+                axis.Start.Y + ((axis.End.Y - axis.Start.Y) * fraction));
+            float offset = Math.Max(4f, axis.HalfThickness + 3f);
+            positive[stop] = SampleBackgroundPixel(bitmap,
+                new SKPoint(center.X + (axis.Normal.X * offset), center.Y + (axis.Normal.Y * offset)), axisVector, axis.Normal);
+            negative[stop] = SampleBackgroundPixel(bitmap,
+                new SKPoint(center.X - (axis.Normal.X * offset), center.Y - (axis.Normal.Y * offset)), axisVector, axis.Normal);
+        }
+
+        return SelectSmootherBackgroundSide(positive, negative);
+    }
+
+    private static float GetContourHalfThickness(IReadOnlyList<SKPoint> contour, SKPoint center, SKPoint normal)
+    {
+        float halfThickness = 0;
+        foreach (SKPoint point in contour)
+        {
+            float dx = point.X - center.X;
+            float dy = point.Y - center.Y;
+            halfThickness = Math.Max(halfThickness, Math.Abs((dx * normal.X) + (dy * normal.Y)));
+        }
+        return halfThickness;
+    }
+
+    private static bool TryGetTextRegionAxis(IReadOnlyList<SKPoint> points, out TextRegionAxis axis)
+    {
+        axis = default;
+        if (points.Count != 4)
+        {
+            return false;
+        }
+
+        SKPoint p0 = points[0], p1 = points[1], p2 = points[2], p3 = points[3];
+        float topLength = PointDistance(p0, p1);
+        float bottomLength = PointDistance(p3, p2);
+        float leftLength = PointDistance(p0, p3);
+        float rightLength = PointDistance(p1, p2);
+        SKPoint start;
+        SKPoint end;
+        float halfThickness;
+
+        if ((topLength + bottomLength) >= (leftLength + rightLength))
+        {
+            start = new SKPoint((p0.X + p3.X) * 0.5f, (p0.Y + p3.Y) * 0.5f);
+            end = new SKPoint((p1.X + p2.X) * 0.5f, (p1.Y + p2.Y) * 0.5f);
+            halfThickness = (leftLength + rightLength) * 0.25f;
+        }
+        else
+        {
+            start = new SKPoint((p0.X + p1.X) * 0.5f, (p0.Y + p1.Y) * 0.5f);
+            end = new SKPoint((p3.X + p2.X) * 0.5f, (p3.Y + p2.Y) * 0.5f);
+            halfThickness = (topLength + bottomLength) * 0.25f;
+        }
+
+        SKPoint tangent = NormalizePoint(new SKPoint(end.X - start.X, end.Y - start.Y));
+        if (PointDistance(start, end) < 4f)
+        {
+            return false;
+        }
+
+        axis = new TextRegionAxis(start, end, new SKPoint(-tangent.Y, tangent.X), halfThickness);
+        return true;
+    }
+
+    private static BackgroundPixelSample? SampleBackgroundPixel(SKBitmap bitmap, SKPoint center, SKPoint tangent, SKPoint normal)
+    {
+        List<Color> colors = new(25);
+        for (int along = -2; along <= 2; along++)
+        {
+            for (int across = -2; across <= 2; across++)
+            {
+                int x = (int)MathF.Round(center.X + (tangent.X * along) + (normal.X * across));
+                int y = (int)MathF.Round(center.Y + (tangent.Y * along) + (normal.Y * across));
+                if ((uint)x >= (uint)bitmap.Width || (uint)y >= (uint)bitmap.Height)
+                {
+                    continue;
+                }
+
+                SKColor pixel = bitmap.GetPixel(x, y);
+                if (pixel.Alpha >= 200)
+                {
+                    colors.Add(Color.FromRgb(pixel.Red, pixel.Green, pixel.Blue));
+                }
+            }
+        }
+
+        if (colors.Count == 0)
+        {
+            return null;
+        }
+
+        Color median = Color.FromRgb(
+            MedianByte(colors.Select(color => color.R).ToList()),
+            MedianByte(colors.Select(color => color.G).ToList()),
+            MedianByte(colors.Select(color => color.B).ToList()));
+        double variance = colors.Average(color => ColorDistanceSquared(color, median));
+        return new BackgroundPixelSample(median, variance);
+    }
+
+    private static Color[]? SelectSmootherBackgroundSide(BackgroundPixelSample?[] positive, BackgroundPixelSample?[] negative)
+    {
+        Color[] colors = new Color[positive.Length];
+        Color? previous = null;
+        int valid = 0;
+        for (int i = 0; i < colors.Length; i++)
+        {
+            BackgroundPixelSample? first = positive[i];
+            BackgroundPixelSample? second = negative[i];
+            if (first is BackgroundPixelSample firstSample && second is BackgroundPixelSample secondSample)
+            {
+                double firstScore = firstSample.TextureVariance + (previous is Color priorFirst
+                    ? Math.Sqrt(ColorDistanceSquared(priorFirst, firstSample.Color)) * 4
+                    : 0);
+                double secondScore = secondSample.TextureVariance + (previous is Color priorSecond
+                    ? Math.Sqrt(ColorDistanceSquared(priorSecond, secondSample.Color)) * 4
+                    : 0);
+                colors[i] = firstScore <= secondScore ? firstSample.Color : secondSample.Color;
+            }
+            else if (first is BackgroundPixelSample availablePositive)
+            {
+                colors[i] = availablePositive.Color;
+            }
+            else if (second is BackgroundPixelSample availableNegative)
+            {
+                colors[i] = availableNegative.Color;
+            }
+            else
+            {
+                colors[i] = i > 0 ? colors[i - 1] : default;
+                continue;
+            }
+
+            previous = colors[i];
+            valid++;
+        }
+
+        return valid >= 3 ? colors : null;
+    }
+
+    private static SKPoint NormalizePoint(SKPoint point)
+    {
+        float length = MathF.Sqrt((point.X * point.X) + (point.Y * point.Y));
+        return length > 1e-5f ? new SKPoint(point.X / length, point.Y / length) : new SKPoint(1, 0);
+    }
+
+    private static float PointDistance(SKPoint first, SKPoint second)
+    {
+        float dx = second.X - first.X;
+        float dy = second.Y - first.Y;
+        return MathF.Sqrt((dx * dx) + (dy * dy));
+    }
+
+    private static Color AverageColor(IReadOnlyList<Color> colors)
+    {
+        long red = 0;
+        long green = 0;
+        long blue = 0;
+        foreach (Color color in colors)
+        {
+            red += color.R;
+            green += color.G;
+            blue += color.B;
+        }
+
+        int count = Math.Max(1, colors.Count);
+        return Color.FromRgb((byte)(red / count), (byte)(green / count), (byte)(blue / count));
+    }
+
+    private static bool HasVisibleColorVariation(IReadOnlyList<Color> colors)
+    {
+        if (colors.Count < 2)
+        {
+            return false;
+        }
+
+        Color first = colors[0];
+        foreach (Color color in colors.Skip(1))
+        {
+            int red = color.R - first.R;
+            int green = color.G - first.G;
+            int blue = color.B - first.B;
+            if ((red * red) + (green * green) + (blue * blue) >= 8 * 8)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool CanShareParagraphBackground(MutableBlock previous, MutableBlock current)
+    {
+        if (previous.IsMultiColumnRow || current.IsMultiColumnRow)
+        {
+            return false;
+        }
+
+        if (current.StartsParagraph && !current.SameRow)
+        {
+            return false;
+        }
+
+        float minFontSize = Math.Min(previous.FontSize, current.FontSize);
+        if (minFontSize > 0f && Math.Max(previous.FontSize, current.FontSize) / minFontSize >= 1.6f)
+        {
+            return false;
+        }
+
+        float lineHeight = Math.Max(1f, Math.Min(previous.Bounds.Height, current.Bounds.Height));
+        float verticalGap = current.Bounds.Top - previous.Bounds.Bottom;
+        return verticalGap >= -lineHeight * 0.35f && verticalGap <= lineHeight * 2f;
     }
 
     public static string BuildTextFromBlocks(
@@ -183,7 +792,7 @@ internal static class OCRTranslationOverlayBuilder
             StringBuilder single = new();
             for (int i = 0; i < blocks.Count; i++)
             {
-                string seg = (i < translatedSegments.Count ? translatedSegments[i] : blocks[i].OriginalText).Trim();
+                string seg = NormalizeRepeatedDashes((i < translatedSegments.Count ? translatedSegments[i] : blocks[i].OriginalText).Trim());
                 if (seg.Length == 0)
                 {
                     continue;
@@ -201,7 +810,7 @@ internal static class OCRTranslationOverlayBuilder
         StringBuilder sb = new();
         for (int i = 0; i < blocks.Count; i++)
         {
-            string seg = (i < translatedSegments.Count ? translatedSegments[i] : blocks[i].OriginalText).Trim();
+            string seg = NormalizeRepeatedDashes((i < translatedSegments.Count ? translatedSegments[i] : blocks[i].OriginalText).Trim());
             if (seg.Length == 0)
             {
                 continue;
@@ -229,6 +838,55 @@ internal static class OCRTranslationOverlayBuilder
         return sb.ToString();
     }
 
+    public static string NormalizeRepeatedDashes(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return text;
+        }
+
+        StringBuilder normalized = new(text.Length);
+        for (int i = 0; i < text.Length; i++)
+        {
+            char current = text[i];
+            if (current is not ('—' or '–'))
+            {
+                normalized.Append(current);
+                continue;
+            }
+
+            normalized.Append(current);
+            while (true)
+            {
+                int next = i + 1;
+                while (next < text.Length && text[next] is ' ' or '\t')
+                {
+                    next++;
+                }
+
+                if (next >= text.Length || text[next] is not ('—' or '–'))
+                {
+                    break;
+                }
+
+                i = next;
+            }
+        }
+
+        return normalized.ToString();
+    }
+
+    private static bool IsLastContinuationAfterDash(OCRResult result, int lineIndex)
+    {
+        if (lineIndex != result.Lines.Count - 1 || lineIndex <= 0)
+        {
+            return false;
+        }
+
+        string previousText = result.Lines[lineIndex - 1].Text.TrimEnd();
+        return previousText.EndsWith('—') || previousText.EndsWith('–') || previousText.EndsWith('-');
+    }
+
     public static bool IsRightToLeftLanguage(string? code)
     {
         if (string.IsNullOrWhiteSpace(code))
@@ -240,17 +898,60 @@ internal static class OCRTranslationOverlayBuilder
         return norm is "ar" or "he" or "fa" or "ur" or "yi" or "ps";
     }
 
-    private static List<(SKRect Bounds, string Text, float FontSize, bool StartsParagraph, bool SameRow, bool MultiCol, bool MergeableParagraph)> BuildVerticalRawBlocks(OCRResult result)
+    private static List<(SKRect Bounds, string Text, float FontSize, bool StartsParagraph, bool SameRow, bool MultiCol)> BuildVerticalRawBlocks(OCRResult result)
     {
-        List<(SKRect, string, float, bool, bool, bool, bool)> blocks = new(result.Lines.Count);
+        List<(SKRect, string, float, bool, bool, bool)> blocks = new(result.Lines.Count);
         foreach (OCRTextLine line in result.Lines)
         {
-            blocks.Add((line.Bounds, line.Text, Math.Max(10f, line.Height), line.StartsParagraph, false, false, true));
+            // Keep every OCR line as a separate translation segment. Merging adjacent rows can erase
+            // line breaks and move translated text into the wrong overlay region.
+            blocks.Add((line.Bounds, line.Text, Math.Max(1f, line.Height * 0.72f), line.StartsParagraph, false, false));
         }
         return blocks;
     }
 
-    private static List<(SKRect Bounds, string Text, float FontSize, bool StartsParagraph, bool SameRow, bool MultiCol, bool MergeableParagraph)> BuildHorizontalRawBlocks(
+    private static List<(SKRect Bounds, string Text, float FontSize, bool StartsParagraph, bool SameRow, bool MultiCol)> MergeWrappedRows(
+        List<(SKRect Bounds, string Text, float FontSize, bool StartsParagraph, bool SameRow, bool MultiCol)> rows)
+    {
+        if (rows.Count < 2)
+        {
+            return rows;
+        }
+
+        List<(SKRect Bounds, string Text, float FontSize, bool StartsParagraph, bool SameRow, bool MultiCol)> merged = new(rows.Count);
+        foreach (var row in rows)
+        {
+            if (merged.Count == 0)
+            {
+                merged.Add(row);
+                continue;
+            }
+
+            var previous = merged[^1];
+            float lineHeight = Math.Max(1f, Math.Min(previous.Bounds.Height, row.Bounds.Height));
+            float verticalGap = row.Bounds.Top - previous.Bounds.Bottom;
+            bool sameIndent = MathF.Abs(row.Bounds.Left - previous.Bounds.Left) <= Math.Max(14f, lineHeight * 1.2f);
+            bool similarSize = Math.Max(previous.FontSize, row.FontSize) <= Math.Min(previous.FontSize, row.FontSize) * 1.45f;
+            bool isWrappedContinuation = !row.StartsParagraph && !previous.MultiCol && !row.MultiCol && sameIndent && similarSize &&
+                verticalGap >= -lineHeight * 0.25f && verticalGap <= lineHeight * 0.75f;
+            if (!isWrappedContinuation)
+            {
+                merged.Add(row);
+                continue;
+            }
+
+            SKRect bounds = previous.Bounds;
+            bounds.Union(row.Bounds);
+            string separator = previous.Text.Length > 0 && row.Text.Length > 0 &&
+                !IsCjkOrFullwidth(previous.Text[^1]) && !IsCjkOrFullwidth(row.Text[0]) ? " " : string.Empty;
+            merged[^1] = (bounds, previous.Text + separator + row.Text, Math.Min(previous.FontSize, row.FontSize),
+                previous.StartsParagraph, previous.SameRow, false);
+        }
+
+        return merged;
+    }
+
+    private static List<(SKRect Bounds, string Text, float FontSize, bool StartsParagraph, bool SameRow, bool MultiCol)> BuildHorizontalRawBlocks(
         OCRResult result,
         SKBitmap? sourceBitmap)
     {
@@ -269,24 +970,25 @@ internal static class OCRTranslationOverlayBuilder
                 ];
 
             regionsPerLine.Add(lineRegions);
-            lineHeights.Add(Math.Max(8f, line.Height));
+            lineHeights.Add(EstimateVisualLineHeight(line.Bounds, line.Text));
         }
 
         float medianH = lineHeights.Count > 0 ? MedianFloat(lineHeights) : 16f;
         List<float> columnLefts = DiscoverMultiLineColumnLefts(regionsPerLine, medianH);
 
-        List<(SKRect, string, float, bool, bool, bool, bool)> blocks = [];
+        List<(SKRect, string, float, bool, bool, bool)> blocks = [];
 
         for (int lineIdx = 0; lineIdx < result.Lines.Count; lineIdx++)
         {
             OCRTextLine line = result.Lines[lineIdx];
             List<OCRTextRegion> lineRegions = regionsPerLine[lineIdx];
             float fallbackH = lineHeights[lineIdx];
-
             if (lineRegions.Count <= 1)
             {
-                float effFont = MeasureEffectiveFontSize(sourceBitmap, line.Bounds, fallbackH);
-                blocks.Add((line.Bounds, line.Text, effFont, line.StartsParagraph, false, false, true));
+                SKRect bounds = ExpandRightEdgeToIncludeTrailingInk(sourceBitmap, line.Bounds, fallbackH);
+                bounds = ExtendForTrailingDash(sourceBitmap, bounds, fallbackH, line.Text);
+                bool startsParagraph = line.StartsParagraph || IsLastContinuationAfterDash(result, lineIdx);
+                blocks.Add((bounds, line.Text, Math.Max(1f, fallbackH * 0.85f), startsParagraph, false, false));
                 continue;
             }
 
@@ -317,19 +1019,348 @@ internal static class OCRTranslationOverlayBuilder
             for (int c = 0; c < columnSlices.Count; c++)
             {
                 List<OCRTextRegion> slice = columnSlices[c];
-                SKRect sliceBounds = slice[0].Bounds;
-                for (int j = 1; j < slice.Count; j++)
+                List<List<OCRTextRegion>> styleSlices = SplitByForegroundColor(slice, sourceBitmap);
+                for (int styleIndex = 0; styleIndex < styleSlices.Count; styleIndex++)
                 {
-                    sliceBounds.Union(slice[j].Bounds);
-                }
+                    List<OCRTextRegion> styleSlice = styleSlices[styleIndex];
+                    SKRect sliceBounds = styleSlice[0].Bounds;
+                    for (int j = 1; j < styleSlice.Count; j++)
+                    {
+                        sliceBounds.Union(styleSlice[j].Bounds);
+                    }
 
-                string sliceText = string.Join(" ", slice.Select(r => r.Text));
-                float effFont = MeasureEffectiveFontSize(sourceBitmap, sliceBounds, fallbackH);
-                blocks.Add((sliceBounds, sliceText, effFont, c == 0 && line.StartsParagraph, c > 0, multiColumn, !multiColumn));
+                    bool isTrailingSlice = c == columnSlices.Count - 1 && styleIndex == styleSlices.Count - 1 &&
+                        MathF.Abs(sliceBounds.Right - line.Bounds.Right) <= Math.Max(1f, fallbackH * 0.15f);
+                    if (isTrailingSlice)
+                    {
+                        sliceBounds = ExpandRightEdgeToIncludeTrailingInk(sourceBitmap, sliceBounds, fallbackH);
+                        sliceBounds = ExtendForTrailingDash(sourceBitmap, sliceBounds, fallbackH, line.Text);
+                    }
+
+                    string sliceText = string.Join(" ", styleSlice.Select(r => r.Text));
+                    bool isFirstSliceInRow = c == 0 && styleIndex == 0;
+                    blocks.Add((
+                        sliceBounds,
+                        sliceText,
+                        Math.Max(1f, fallbackH * 0.85f),
+                        isFirstSliceInRow && (line.StartsParagraph || IsLastContinuationAfterDash(result, lineIdx)),
+                        !isFirstSliceInRow,
+                        multiColumn));
+                }
             }
         }
 
         return blocks;
+    }
+
+    private static float EstimateVisualLineHeight(SKRect bounds, string text)
+    {
+        float detectedHeight = Math.Max(1f, bounds.Height);
+        if (text.Length < 8 || bounds.Width < detectedHeight * 1.3f || detectedHeight < bounds.Width * 0.28f)
+        {
+            return detectedHeight;
+        }
+
+        // Curved OCR crops are unwarped for recognition, but their source-space box spans
+        // the whole arc. Estimate glyph size from the arc width and character count so it
+        // does not turn into an oversized overlay based on the empty space inside the arc.
+        int glyphCount = text.EnumerateRunes().Count(rune => !Rune.IsWhiteSpace(rune));
+        float estimatedGlyphWidth = bounds.Width / Math.Max(1f, glyphCount * 0.62f);
+        return Math.Clamp(estimatedGlyphWidth, 8f, detectedHeight * 0.35f);
+    }
+
+    private static float EstimateCurvedOrRotatedFontSize(
+        IReadOnlyList<SKPoint[]>? letterContours,
+        string text,
+        float fallbackFontSize)
+    {
+        if (letterContours is not { Count: >= 4 } || letterContours.Any(contour => contour.Length < 4))
+        {
+            return Math.Max(1f, fallbackFontSize);
+        }
+
+        bool[] isWhitespace = new bool[letterContours.Count];
+        TextElementEnumerator elements = StringInfo.GetTextElementEnumerator(text);
+        for (int i = 0; i < isWhitespace.Length && elements.MoveNext(); i++)
+        {
+            isWhitespace[i] = string.IsNullOrWhiteSpace(elements.GetTextElement());
+        }
+
+        SKPoint[] centers = letterContours
+            .Select(contour => new SKPoint(contour.Average(point => point.X), contour.Average(point => point.Y)))
+            .ToArray();
+        List<float> halfHeights = new(centers.Length);
+        for (int i = 0; i < centers.Length; i++)
+        {
+            if (isWhitespace[i])
+            {
+                continue;
+            }
+
+            SKPoint previous = centers[Math.Max(0, i - 1)];
+            SKPoint next = centers[Math.Min(centers.Length - 1, i + 1)];
+            SKPoint tangent = NormalizePoint(new SKPoint(next.X - previous.X, next.Y - previous.Y));
+            SKPoint normal = new(-tangent.Y, tangent.X);
+            float halfHeight = GetContourHalfThickness(letterContours[i], centers[i], normal);
+
+            // The OCR letter masks include padding used for hit testing. Match the curved
+            // overlay ribbon's correction so the inferred font tracks the source glyphs.
+            halfHeights.Add(Math.Max(2f, halfHeight - 12f + 2.5f));
+        }
+
+        if (halfHeights.Count < 2)
+        {
+            return Math.Max(1f, fallbackFontSize);
+        }
+
+        halfHeights.Sort();
+        int upperIndex = Math.Clamp((int)Math.Ceiling(halfHeights.Count * 0.90) - 1, 0, halfHeights.Count - 1);
+        float uniformHalfHeight = Math.Max(halfHeights[halfHeights.Count / 2], halfHeights[upperIndex]) + 4f;
+        return Math.Clamp(uniformHalfHeight * 2f, 8f, 256f);
+    }
+
+    private static float EstimateHorizontalFontSize(
+        SKBitmap? bitmap,
+        SKRect bounds,
+        float fallbackFontSize,
+        Color background,
+        Color foreground,
+        string text)
+    {
+        if (bitmap == null || bitmap.Width <= 0 || bitmap.Height <= 0 || bounds.Width < 4f || bounds.Height < 4f ||
+            ColorDistanceSquared(background, foreground) < 45 * 45)
+        {
+            return Math.Max(1f, fallbackFontSize * 0.85f);
+        }
+
+        int x0 = Math.Clamp((int)MathF.Floor(bounds.Left), 0, bitmap.Width - 1);
+        int y0 = Math.Clamp((int)MathF.Floor(bounds.Top), 0, bitmap.Height - 1);
+        int x1 = Math.Clamp((int)MathF.Ceiling(bounds.Right), x0, bitmap.Width - 1);
+        int y1 = Math.Clamp((int)MathF.Ceiling(bounds.Bottom), y0, bitmap.Height - 1);
+        int width = x1 - x0 + 1;
+        int height = y1 - y0 + 1;
+        int stepX = Math.Max(1, (width + 511) / 512);
+        int[] rowInkCounts = new int[height];
+        int maxRowInk = 0;
+
+        for (int y = y0; y <= y1; y++)
+        {
+            int rowInk = 0;
+            for (int x = x0; x <= x1; x += stepX)
+            {
+                SKColor pixel = bitmap.GetPixel(x, y);
+                if (pixel.Alpha < 200)
+                {
+                    continue;
+                }
+                int bgR = pixel.Red - background.R;
+                int bgG = pixel.Green - background.G;
+                int bgB = pixel.Blue - background.B;
+                int bgDistance = (bgR * bgR) + (bgG * bgG) + (bgB * bgB);
+                int fgR = pixel.Red - foreground.R;
+                int fgG = pixel.Green - foreground.G;
+                int fgB = pixel.Blue - foreground.B;
+                int fgDistance = (fgR * fgR) + (fgG * fgG) + (fgB * fgB);
+
+                if (bgDistance >= 80 * 80 && fgDistance * 100 <= bgDistance * 60)
+                {
+                    rowInk++;
+                }
+            }
+
+            rowInkCounts[y - y0] = rowInk;
+            maxRowInk = Math.Max(maxRowInk, rowInk);
+        }
+
+        if (maxRowInk < 2)
+        {
+            return Math.Max(1f, fallbackFontSize * 0.85f);
+        }
+
+        int rowThreshold = Math.Max(2, (int)MathF.Ceiling(maxRowInk * 0.2f));
+        int firstInkRow = -1;
+        int lastInkRow = -1;
+        for (int row = 0; row < rowInkCounts.Length; row++)
+        {
+            if (rowInkCounts[row] >= rowThreshold)
+            {
+                firstInkRow = firstInkRow < 0 ? row : firstInkRow;
+                lastInkRow = row;
+            }
+        }
+
+        if (firstInkRow < 0)
+        {
+            return Math.Max(1f, fallbackFontSize * 0.85f);
+        }
+
+        int glyphInkHeight = lastInkRow - firstInkRow + 1;
+        int glyphCount = 0;
+        int fullHeightGlyphCount = 0;
+        foreach (Rune rune in text.EnumerateRunes())
+        {
+            if (!Rune.IsLetterOrDigit(rune))
+            {
+                continue;
+            }
+
+            glyphCount++;
+            if (IsFullHeightGlyph(rune.Value))
+            {
+                fullHeightGlyphCount++;
+            }
+        }
+
+        float fullHeightRatio = glyphCount > 0 ? fullHeightGlyphCount / (float)glyphCount : 0f;
+        // Avalonia's font size is not the same as the visible glyph height. Calibrate the
+        // estimate against the source ink height, and cap it by the OCR line height rather
+        // than by the smaller fallback estimate (which made every replacement too small).
+        float fontScale = fullHeightRatio >= 0.5f ? 1.1f : 1.75f;
+        float sourceFontSize = fallbackFontSize / 0.85f;
+        float minFontSize = Math.Max(1f, sourceFontSize * 0.4f);
+        float maxFontSize = Math.Max(minFontSize, sourceFontSize * (fullHeightRatio >= 0.5f ? 1.05f : 0.95f));
+        return Math.Clamp(glyphInkHeight * fontScale, minFontSize, maxFontSize);
+    }
+
+    private static SKRect ExpandRightEdgeToIncludeTrailingInk(SKBitmap? bitmap, SKRect bounds, float lineHeight)
+    {
+        if (bitmap == null || bitmap.Width <= 0 || bitmap.Height <= 0 || bounds.IsEmpty)
+        {
+            return bounds;
+        }
+
+        int startX = Math.Clamp((int)MathF.Ceiling(bounds.Right), 0, bitmap.Width - 1);
+        int scanTop = Math.Clamp((int)MathF.Floor(bounds.Top) - 1, 0, bitmap.Height - 1);
+        int scanBottom = Math.Clamp((int)MathF.Ceiling(bounds.Bottom) + 1, scanTop, bitmap.Height - 1);
+        if (startX >= bitmap.Width - 1 || scanBottom <= scanTop)
+        {
+            return bounds;
+        }
+
+        int backgroundTop = Math.Clamp((int)MathF.Floor(bounds.Top) - 2, 0, bitmap.Height - 1);
+        int backgroundTopInner = Math.Clamp(backgroundTop + 1, 0, bitmap.Height - 1);
+        int backgroundBottom = Math.Clamp((int)MathF.Ceiling(bounds.Bottom) + 2, 0, bitmap.Height - 1);
+        int backgroundBottomInner = Math.Clamp(backgroundBottom - 1, 0, bitmap.Height - 1);
+        int maxExtension = Math.Max(4, (int)MathF.Ceiling(lineHeight * 1.25f));
+        int maxX = Math.Min(bitmap.Width - 1, startX + maxExtension - 1);
+        // OCR can stop before a separated trailing dash. Allow a punctuation-sized gap,
+        // while keeping the scan bounded to the immediate end of this text row.
+        int maxBlankColumns = Math.Max(3, (int)MathF.Ceiling(lineHeight * 0.8f));
+        int minInkPixels = Math.Max(2, (int)MathF.Ceiling(lineHeight * 0.06f));
+        int lastInkX = -1;
+        int blankColumns = 0;
+
+        for (int x = startX; x <= maxX; x++)
+        {
+            SKColor bgTop = bitmap.GetPixel(x, backgroundTop);
+            SKColor bgTopInner = bitmap.GetPixel(x, backgroundTopInner);
+            SKColor bgBottomInner = bitmap.GetPixel(x, backgroundBottomInner);
+            SKColor bgBottom = bitmap.GetPixel(x, backgroundBottom);
+            Color background = Color.FromRgb(
+                (byte)((bgTop.Red + bgTopInner.Red + bgBottomInner.Red + bgBottom.Red) / 4),
+                (byte)((bgTop.Green + bgTopInner.Green + bgBottomInner.Green + bgBottom.Green) / 4),
+                (byte)((bgTop.Blue + bgTopInner.Blue + bgBottomInner.Blue + bgBottom.Blue) / 4));
+
+            int inkPixels = 0;
+            for (int y = scanTop; y <= scanBottom; y++)
+            {
+                SKColor pixel = bitmap.GetPixel(x, y);
+                Color color = Color.FromRgb(pixel.Red, pixel.Green, pixel.Blue);
+                int red = pixel.Red - background.R;
+                int green = pixel.Green - background.G;
+                int blue = pixel.Blue - background.B;
+                if ((red * red) + (green * green) + (blue * blue) >= 24 * 24 && ContrastRatio(background, color) >= 1.6)
+                {
+                    inkPixels++;
+                }
+            }
+
+            if (inkPixels >= minInkPixels)
+            {
+                lastInkX = x;
+                blankColumns = 0;
+            }
+            else if (++blankColumns > maxBlankColumns)
+            {
+                break;
+            }
+        }
+
+        if (lastInkX < startX)
+        {
+            return bounds;
+        }
+
+        return new SKRect(bounds.Left, bounds.Top, Math.Max(bounds.Right, lastInkX + 1), bounds.Bottom);
+    }
+
+    private static SKRect ExtendForTrailingDash(SKBitmap? bitmap, SKRect bounds, float lineHeight, string text)
+    {
+        if (bitmap == null || bitmap.Width <= 0 || bounds.IsEmpty)
+        {
+            return bounds;
+        }
+
+        string trimmedText = text.TrimEnd();
+        if (trimmedText.Length == 0 || trimmedText[^1] is not ('—' or '–' or '-'))
+        {
+            return bounds;
+        }
+
+        float maxRight = Math.Min(bitmap.Width, bounds.Right + Math.Max(3f, lineHeight * 0.9f));
+        return new SKRect(bounds.Left, bounds.Top, Math.Max(bounds.Right, maxRight), bounds.Bottom);
+    }
+
+    private static List<List<OCRTextRegion>> SplitByForegroundColor(List<OCRTextRegion> regions, SKBitmap? bitmap)
+    {
+        if (regions.Count < 2 || bitmap == null)
+        {
+            return [regions];
+        }
+
+        List<(OCRTextRegion Region, Color Foreground, bool Reliable)> samples = new(regions.Count);
+        foreach (OCRTextRegion region in regions)
+        {
+            (Color background, Color foreground) = SampleColors(bitmap, region.Bounds);
+            samples.Add((region, foreground, ContrastRatio(background, foreground) >= 1.8));
+        }
+
+        List<List<OCRTextRegion>> slices = [[samples[0].Region]];
+        long red = samples[0].Foreground.R;
+        long green = samples[0].Foreground.G;
+        long blue = samples[0].Foreground.B;
+        int colorCount = 1;
+        Color currentColor = samples[0].Foreground;
+
+        for (int i = 1; i < samples.Count; i++)
+        {
+            var current = samples[i];
+            bool hasText = current.Region.Text.EnumerateRunes().Any(Rune.IsLetterOrDigit);
+            bool colorChanged = samples[i - 1].Reliable && current.Reliable &&
+                ColorDistanceSquared(currentColor, current.Foreground) >= 55 * 55;
+            bool nextConfirmsChange = i + 1 < samples.Count && samples[i + 1].Reliable && current.Reliable &&
+                ColorDistanceSquared(current.Foreground, samples[i + 1].Foreground) <= 38 * 38;
+
+            if (hasText && colorChanged && (nextConfirmsChange || i == samples.Count - 1))
+            {
+                slices.Add([current.Region]);
+                red = current.Foreground.R;
+                green = current.Foreground.G;
+                blue = current.Foreground.B;
+                colorCount = 1;
+                currentColor = current.Foreground;
+                continue;
+            }
+
+            slices[^1].Add(current.Region);
+            red += current.Foreground.R;
+            green += current.Foreground.G;
+            blue += current.Foreground.B;
+            colorCount++;
+            currentColor = Color.FromRgb((byte)(red / colorCount), (byte)(green / colorCount), (byte)(blue / colorCount));
+        }
+
+        return slices;
     }
 
     private static List<float> DiscoverMultiLineColumnLefts(List<List<OCRTextRegion>> regionsPerLine, float medianH)
@@ -394,127 +1425,6 @@ internal static class OCRTranslationOverlayBuilder
         return false;
     }
 
-    private static float MeasureEffectiveFontSize(SKBitmap? bitmap, SKRect bounds, float fallbackHeight)
-    {
-        if (bitmap == null || bitmap.Width <= 0 || bitmap.Height <= 0 || bounds.Width < 8f || bounds.Height < 6f)
-        {
-            return fallbackHeight;
-        }
-
-        int bx0 = Math.Clamp((int)MathF.Floor(bounds.Left), 0, bitmap.Width - 1);
-        int bx1 = Math.Clamp((int)MathF.Ceiling(bounds.Right), bx0, bitmap.Width - 1);
-        int y0 = Math.Clamp((int)MathF.Floor(bounds.Top), 0, bitmap.Height - 1);
-        int y1 = Math.Clamp((int)MathF.Ceiling(bounds.Bottom), y0, bitmap.Height - 1);
-        int fullW = bx1 - bx0 + 1;
-        int h = y1 - y0 + 1;
-        if (fullW < 4 || h < 6)
-        {
-            return fallbackHeight;
-        }
-
-        // Sample border luminance across the full box width.
-        List<float> borderLums = new(64);
-        int bStep = Math.Max(1, fullW / 32);
-        for (int x = bx0; x <= bx1; x += bStep)
-        {
-            SKColor cTop = bitmap.GetPixel(x, y0);
-            SKColor cBot = bitmap.GetPixel(x, y1);
-            borderLums.Add((0.299f * cTop.Red) + (0.587f * cTop.Green) + (0.114f * cTop.Blue));
-            borderLums.Add((0.299f * cBot.Red) + (0.587f * cBot.Green) + (0.114f * cBot.Blue));
-        }
-
-        borderLums.Sort();
-        float bgLum = borderLums[borderLums.Count / 2];
-
-        // Sample across up to 5 distributed horizontal windows so both capitals/descenders at line edges
-        // and slight page tilt are measured accurately without false shrinking.
-        int chunkW = Math.Max(48, h * 3);
-        int maxInkH = 0;
-
-        static (float MaxDiff, float[] RowMax) ScanSlice(SKBitmap bmp, int xStart, int xEnd, int yStart, int yEnd, float bg)
-        {
-            int rows = yEnd - yStart + 1;
-            float[] rowMax = new float[rows];
-            float maxDiff = 0f;
-            int stepX = Math.Max(1, (xEnd - xStart) / 96);
-            for (int y = 0; y < rows; y++)
-            {
-                float rMax = 0f;
-                for (int x = xStart; x <= xEnd; x += stepX)
-                {
-                    SKColor c = bmp.GetPixel(x, yStart + y);
-                    float lum = (0.299f * c.Red) + (0.587f * c.Green) + (0.114f * c.Blue);
-                    float diff = MathF.Abs(lum - bg);
-                    if (diff > rMax)
-                    {
-                        rMax = diff;
-                    }
-                }
-                rowMax[y] = rMax;
-                if (rMax > maxDiff)
-                {
-                    maxDiff = rMax;
-                }
-            }
-            return (maxDiff, rowMax);
-        }
-
-        int sliceCount = fullW <= chunkW ? 1 : Math.Clamp((fullW + chunkW - 1) / chunkW, 2, 5);
-        for (int sIdx = 0; sIdx < sliceCount; sIdx++)
-        {
-            int sx0;
-            int sx1;
-            if (sliceCount == 1)
-            {
-                sx0 = bx0;
-                sx1 = bx1;
-            }
-            else if (fullW <= chunkW * 5)
-            {
-                sx0 = bx0 + ((sIdx * fullW) / sliceCount);
-                sx1 = sIdx == sliceCount - 1 ? bx1 : Math.Min(bx1, bx0 + (((sIdx + 1) * fullW) / sliceCount));
-            }
-            else
-            {
-                int center = bx0 + ((sIdx * (fullW - 1)) / (sliceCount - 1));
-                sx0 = Math.Max(bx0, center - (chunkW / 2));
-                sx1 = Math.Min(bx1, sx0 + chunkW);
-            }
-
-            (float maxDiff, float[] rowMax) = ScanSlice(bitmap, sx0, sx1, y0, y1, bgLum);
-            if (maxDiff < 24f)
-            {
-                continue;
-            }
-
-            float thresh = Math.Max(18f, maxDiff * 0.25f);
-            int minInkY = h;
-            int maxInkY = -1;
-            for (int y = 0; y < h; y++)
-            {
-                if (rowMax[y] >= thresh)
-                {
-                    if (y < minInkY) minInkY = y;
-                    if (y > maxInkY) maxInkY = y;
-                }
-            }
-
-            int sliceInkH = maxInkY >= minInkY ? (maxInkY - minInkY + 1) : 0;
-            if (sliceInkH > maxInkH)
-            {
-                maxInkH = sliceInkH;
-            }
-        }
-
-        int inkH = maxInkH;
-        if (inkH < 6 || inkH * 1.85f >= fallbackHeight)
-        {
-            return fallbackHeight;
-        }
-
-        return Math.Clamp(inkH * 1.44f, Math.Max(8f, fallbackHeight * 0.55f), fallbackHeight);
-    }
-
     private static float MedianFloat(List<float> values)
     {
         if (values.Count == 0)
@@ -524,142 +1434,6 @@ internal static class OCRTranslationOverlayBuilder
         List<float> sorted = [.. values];
         sorted.Sort();
         return sorted[sorted.Count / 2];
-    }
-
-    private static bool CanMergeParagraphBlocks(
-        MutableBlock prev,
-        (SKRect Bounds, string Text, float FontSize, bool StartsParagraph, bool SameRow, bool MultiCol, bool MergeableParagraph) curr,
-        Color currBg,
-        bool isVertical,
-        float imageWidth)
-    {
-        float minSize = Math.Min(prev.FontSize, curr.FontSize);
-        if (minSize <= 0f || Math.Max(prev.FontSize, curr.FontSize) / minSize >= 1.18f)
-        {
-            return false;
-        }
-
-        if (ColorDistance(prev.Background, currBg) > 55)
-        {
-            return false;
-        }
-
-        if (isVertical)
-        {
-            float overlapV = Math.Min(prev.Bounds.Bottom, curr.Bounds.Bottom) - Math.Max(prev.Bounds.Top, curr.Bounds.Top);
-            return overlapV > 0f;
-        }
-
-        float verticalGap = curr.Bounds.Top - prev.Bounds.Bottom;
-        if (verticalGap > minSize * 0.55f || verticalGap < -minSize * 0.35f)
-        {
-            return false;
-        }
-
-        float overlapH = Math.Min(prev.Bounds.Right, curr.Bounds.Right) - Math.Max(prev.Bounds.Left, curr.Bounds.Left);
-        float minWidth = Math.Max(1f, Math.Min(prev.Bounds.Width, curr.Bounds.Width));
-        if (overlapH < minWidth * 0.25f)
-        {
-            return false;
-        }
-
-        // Keep distinct centered sentences separate (e.g. a 2-line centered subtitle where line 1 already ends
-        // with terminal punctuation like '.' and line 2 starts indented/centered below it).
-        SKRect prevLastLine = prev.LineBounds[^1];
-        float leftDiff = MathF.Abs(curr.Bounds.Left - prevLastLine.Left);
-        float midDiff = MathF.Abs(curr.Bounds.MidX - prevLastLine.MidX);
-        bool prevEndsSentence = EndsWithSentencePunctuation(prev.Text);
-
-        if (prevEndsSentence && leftDiff > Math.Max(12f, minSize * 0.85f))
-        {
-            return false;
-        }
-
-        if (StartsWithListMarker(curr.Text) || prev.Text.TrimEnd().EndsWith(':'))
-        {
-            return false;
-        }
-
-        if (EndsWithQuotedSentence(prev.Text) && StartsWithOpeningQuote(curr.Text))
-        {
-            return false;
-        }
-
-        if (IsFullyParenthesized(prev.Text) && curr.Text.TrimStart().StartsWith('('))
-        {
-            return false;
-        }
-
-        // Don't merge a centered line with a non-centered line, or a short centered heading into a wider centered subtitle.
-        bool prevCentered = IsCenteredOnPage(prevLastLine, imageWidth);
-        bool currCentered = IsCenteredOnPage(curr.Bounds, imageWidth);
-        if (prevCentered && currCentered && prevLastLine.Width < curr.Bounds.Width * 0.80f)
-        {
-            return false;
-        }
-
-        if (prevCentered != currCentered && leftDiff > Math.Max(14f, minSize * 0.9f) && midDiff > Math.Max(14f, minSize * 0.9f))
-        {
-            return false;
-        }
-
-        return true;
-    }
-
-    private static void NormalizeBlockFontSizes(List<MutableBlock> blocks)
-    {
-        if (blocks.Count < 2)
-        {
-            return;
-        }
-
-        List<float> sorted = [.. blocks.Select(b => b.FontSize).OrderBy(s => s)];
-        List<(float Anchor, float Median, float Min, float Max)> clusters = [];
-
-        int start = 0;
-        while (start < sorted.Count)
-        {
-            float anchor = sorted[start];
-            int end = start + 1;
-            while (end < sorted.Count && anchor > 0f &&
-                   (sorted[end] / sorted[end - 1]) <= 1.14f &&
-                   (sorted[end] / anchor) <= 1.24f)
-            {
-                end++;
-            }
-
-            float median = sorted[start + ((end - start) / 2)];
-            clusters.Add((anchor, median, sorted[start], sorted[end - 1]));
-            start = end;
-        }
-
-        foreach (MutableBlock b in blocks)
-        {
-            foreach (var cluster in clusters)
-            {
-                if (b.FontSize >= cluster.Min && b.FontSize <= cluster.Max)
-                {
-                    b.FontSize = cluster.Median;
-                    break;
-                }
-            }
-        }
-
-        List<float> tableSizes = [.. blocks.Where(b => b.IsMultiColumnRow).Select(b => b.FontSize)];
-        if (tableSizes.Count >= 4)
-        {
-            float tableMedian = MedianFloat(tableSizes);
-            if (tableMedian > 0f)
-            {
-                foreach (MutableBlock b in blocks)
-                {
-                    if (b.IsMultiColumnRow && b.FontSize >= tableMedian * 0.65f && b.FontSize <= tableMedian * 1.45f)
-                    {
-                        b.FontSize = tableMedian;
-                    }
-                }
-            }
-        }
     }
 
     private static TextAlignment[] DetectAlignments(List<MutableBlock> blocks, float imageWidth, bool isRtlTarget)
@@ -777,7 +1551,11 @@ internal static class OCRTranslationOverlayBuilder
         }
 
         float centerTol = Math.Max(14f, imageWidth * 0.045f);
-        return MathF.Abs(bounds.MidX - (imageWidth * 0.5f)) <= centerTol;
+        float marginLeft = bounds.Left;
+        float marginRight = imageWidth - bounds.Right;
+        float minCenteredMargin = Math.Max(14f, imageWidth * 0.08f);
+        return marginLeft >= minCenteredMargin && marginRight >= minCenteredMargin &&
+            MathF.Abs(bounds.MidX - (imageWidth * 0.5f)) <= centerTol;
     }
 
     private static (float SafeLeft, float SafeRight) ComputeSafeHorizontalRange(List<MutableBlock> blocks, int index, float imageWidth)
@@ -814,112 +1592,135 @@ internal static class OCRTranslationOverlayBuilder
         return (safeLeft, safeRight);
     }
 
-    private static bool EndsWithSentencePunctuation(string text)
+    private static float MeasureInkDensity(SKBitmap? bitmap, SKRect bounds, Color background, Color foreground)
     {
-        ReadOnlySpan<char> trimmed = text.AsSpan().TrimEnd();
-        if (trimmed.Length == 0)
+        if (bitmap == null || bitmap.Width <= 0 || bitmap.Height <= 0 || bounds.Width < 8f || bounds.Height < 6f)
         {
-            return false;
+            return 0f;
         }
 
-        char last = trimmed[^1];
-        if (last is '"' or '\'' or ')' or ']' or '»' or '”' or '’' && trimmed.Length >= 2)
+        int contrastR = background.R - foreground.R;
+        int contrastG = background.G - foreground.G;
+        int contrastB = background.B - foreground.B;
+        int contrastSquared = (contrastR * contrastR) + (contrastG * contrastG) + (contrastB * contrastB);
+        if (contrastSquared < 45 * 45)
         {
-            last = trimmed[^2];
+            return 0f;
         }
 
-        return last is '.' or '!' or '?' or '\u2026' or '。' or '！' or '？' or '؟';
-    }
+        int x0 = Math.Clamp((int)MathF.Floor(bounds.Left), 0, bitmap.Width - 1);
+        int y0 = Math.Clamp((int)MathF.Floor(bounds.Top), 0, bitmap.Height - 1);
+        int x1 = Math.Clamp((int)MathF.Ceiling(bounds.Right), x0, bitmap.Width - 1);
+        int y1 = Math.Clamp((int)MathF.Ceiling(bounds.Bottom), y0, bitmap.Height - 1);
+        int width = x1 - x0 + 1;
+        int height = y1 - y0 + 1;
+        // Bound work per OCR row while retaining enough samples to estimate ink coverage.
+        int stepX = Math.Max(1, (width + 255) / 256);
+        int stepY = Math.Max(1, (height + 47) / 48);
+        int sampledPixels = 0;
+        int inkPixels = 0;
 
-    private static bool StartsWithListMarker(string text)
-    {
-        ReadOnlySpan<char> trimmed = text.AsSpan().TrimStart();
-        if (trimmed.Length == 0)
+        for (int y = y0; y <= y1; y += stepY)
         {
-            return false;
-        }
-
-        if (trimmed[0] is '•' or '●' or '▪' or '◦' or '‣')
-        {
-            return true;
-        }
-
-        if (trimmed.Length >= 2 && trimmed[0] is '-' or '–' or '—' or '*' && trimmed[1] == ' ')
-        {
-            return true;
-        }
-
-        int digits = 0;
-        while (digits < trimmed.Length && char.IsAsciiDigit(trimmed[digits]))
-        {
-            digits++;
-        }
-
-        return digits > 0 && digits + 1 < trimmed.Length && trimmed[digits] is '.' or ')' && trimmed[digits + 1] == ' ';
-    }
-
-    private static bool EndsWithQuotedSentence(string text)
-    {
-        ReadOnlySpan<char> trimmed = text.AsSpan().TrimEnd();
-        return trimmed.Length >= 2 &&
-            trimmed[^1] is '"' or '”' or '»' or '’' or '\'' &&
-            EndsWithSentencePunctuation(text);
-    }
-
-    private static bool StartsWithOpeningQuote(string text)
-    {
-        ReadOnlySpan<char> trimmed = text.AsSpan().TrimStart();
-        return trimmed.Length > 0 && trimmed[0] is '"' or '“' or '«' or '‘';
-    }
-
-    private static bool IsFullyParenthesized(string text)
-    {
-        ReadOnlySpan<char> trimmed = text.AsSpan().Trim();
-        if (trimmed.Length < 3 || trimmed[0] != '(' || trimmed[^1] != ')')
-        {
-            return false;
-        }
-
-        int depth = 0;
-        for (int i = 0; i < trimmed.Length; i++)
-        {
-            if (trimmed[i] == '(') depth++;
-            else if (trimmed[i] == ')') depth--;
-            if (depth == 0 && i < trimmed.Length - 1)
+            for (int x = x0; x <= x1; x += stepX)
             {
-                return false;
+                SKColor pixel = bitmap.GetPixel(x, y);
+                if (pixel.Alpha < 200)
+                {
+                    continue;
+                }
+                int bgR = pixel.Red - background.R;
+                int bgG = pixel.Green - background.G;
+                int bgB = pixel.Blue - background.B;
+                int bgDistance = (bgR * bgR) + (bgG * bgG) + (bgB * bgB);
+                int fgR = pixel.Red - foreground.R;
+                int fgG = pixel.Green - foreground.G;
+                int fgB = pixel.Blue - foreground.B;
+                int fgDistance = (fgR * fgR) + (fgG * fgG) + (fgB * fgB);
+
+                sampledPixels++;
+                if (bgDistance >= 80 * 80 && fgDistance * 100 <= bgDistance * 60)
+                {
+                    inkPixels++;
+                }
             }
         }
 
-        return depth == 0;
+        return sampledPixels > 0 ? inkPixels / (float)sampledPixels : 0f;
     }
 
-    private static int ColorDistance(Color a, Color b)
+    private static bool HasBoldGlyphStrokes(string text, float inkDensity, float regionHeight)
     {
-        int dr = a.R - b.R;
-        int dg = a.G - b.G;
-        int db = a.B - b.B;
-        return (int)Math.Sqrt((dr * dr) + (dg * dg) + (db * db));
+        if (inkDensity <= 0f || regionHeight < 8f)
+        {
+            return false;
+        }
+
+        int glyphCount = 0;
+        int fullHeightGlyphCount = 0;
+        int uppercaseCount = 0;
+        foreach (Rune rune in text.EnumerateRunes())
+        {
+            if (!Rune.IsLetterOrDigit(rune))
+            {
+                continue;
+            }
+
+            glyphCount++;
+            if (IsFullHeightGlyph(rune.Value))
+            {
+                fullHeightGlyphCount++;
+            }
+            if (Rune.IsUpper(rune))
+            {
+                uppercaseCount++;
+            }
+        }
+
+        if (glyphCount == 0)
+        {
+            return false;
+        }
+
+        float fullHeightRatio = fullHeightGlyphCount / (float)glyphCount;
+        float uppercaseRatio = uppercaseCount / (float)glyphCount;
+        bool hasArabicScript = text.EnumerateRunes().Any(rune => IsArabicScript(rune.Value));
+        float threshold = fullHeightRatio >= 0.5f ? 0.29f :
+            hasArabicScript ? 0.23f :
+            uppercaseRatio >= 0.8f ? 0.20f : 0.29f;
+
+        // Small text has fewer fully covered pixels after antialiasing, so avoid an aggressive cutoff.
+        if (regionHeight < 14f)
+        {
+            threshold -= 0.01f;
+        }
+
+        return inkDensity >= threshold;
     }
 
-    private static string JoinParagraphLines(string a, string b)
+    private static bool IsFullHeightGlyph(int value) =>
+        value is (>= 0x2E80 and <= 0xA4CF) or
+            (>= 0xAC00 and <= 0xD7AF) or
+            (>= 0xF900 and <= 0xFAFF) or
+            (>= 0xFF01 and <= 0xFF60) or
+            (>= 0xFFE0 and <= 0xFFE6) or
+            (>= 0x1B000 and <= 0x1B16F) or
+            (>= 0x20000 and <= 0x323AF);
+
+    private static bool IsArabicScript(int value) =>
+        value is (>= 0x0600 and <= 0x06FF) or
+            (>= 0x0750 and <= 0x077F) or
+            (>= 0x08A0 and <= 0x08FF) or
+            (>= 0xFB50 and <= 0xFDFF) or
+            (>= 0xFE70 and <= 0xFEFF) or
+            (>= 0x1EE00 and <= 0x1EEFF);
+
+    private static int ColorDistanceSquared(Color first, Color second)
     {
-        if (string.IsNullOrEmpty(a))
-        {
-            return b;
-        }
-
-        if (string.IsNullOrEmpty(b))
-        {
-            return a;
-        }
-
-        if (IsCjkOrFullwidth(a[^1]) || IsCjkOrFullwidth(b[0]))
-        {
-            return a + b;
-        }
-
-        return a + " " + b;
+        int red = first.R - second.R;
+        int green = first.G - second.G;
+        int blue = first.B - second.B;
+        return (red * red) + (green * green) + (blue * blue);
     }
 
     private static (Color Background, Color Foreground) SampleColors(SKBitmap? bitmap, SKRect bounds)
@@ -945,16 +1746,28 @@ internal static class OCRTranslationOverlayBuilder
         {
             SKColor topPx = bitmap.GetPixel(x, y0);
             SKColor botPx = bitmap.GetPixel(x, y1);
-            bgR.Add(topPx.Red); bgG.Add(topPx.Green); bgB.Add(topPx.Blue);
-            bgR.Add(botPx.Red); bgG.Add(botPx.Green); bgB.Add(botPx.Blue);
+            if (topPx.Alpha >= 200)
+            {
+                bgR.Add(topPx.Red); bgG.Add(topPx.Green); bgB.Add(topPx.Blue);
+            }
+            if (botPx.Alpha >= 200)
+            {
+                bgR.Add(botPx.Red); bgG.Add(botPx.Green); bgB.Add(botPx.Blue);
+            }
         }
 
         for (int y = y0; y <= y1; y += stepY)
         {
             SKColor leftPx = bitmap.GetPixel(x0, y);
             SKColor rightPx = bitmap.GetPixel(x1, y);
-            bgR.Add(leftPx.Red); bgG.Add(leftPx.Green); bgB.Add(leftPx.Blue);
-            bgR.Add(rightPx.Red); bgG.Add(rightPx.Green); bgB.Add(rightPx.Blue);
+            if (leftPx.Alpha >= 200)
+            {
+                bgR.Add(leftPx.Red); bgG.Add(leftPx.Green); bgB.Add(leftPx.Blue);
+            }
+            if (rightPx.Alpha >= 200)
+            {
+                bgR.Add(rightPx.Red); bgG.Add(rightPx.Green); bgB.Add(rightPx.Blue);
+            }
         }
 
         byte medR = MedianByte(bgR);
@@ -967,8 +1780,8 @@ internal static class OCRTranslationOverlayBuilder
         int ix1 = Math.Clamp((int)MathF.Ceiling(bounds.Right), ix0, bitmap.Width - 1);
         int iy1 = Math.Clamp((int)MathF.Ceiling(bounds.Bottom), iy0, bitmap.Height - 1);
 
-        int iStepX = Math.Max(1, (ix1 - ix0) / 48);
-        int iStepY = Math.Max(1, (iy1 - iy0) / 24);
+        int iStepX = Math.Max(1, (ix1 - ix0) / 96);
+        int iStepY = Math.Max(1, (iy1 - iy0) / 48);
 
         List<(int Dist, SKColor Color)> fgSamples = [];
         int maxDist = 0;
@@ -978,6 +1791,10 @@ internal static class OCRTranslationOverlayBuilder
             for (int x = ix0; x <= ix1; x += iStepX)
             {
                 SKColor px = bitmap.GetPixel(x, y);
+                if (px.Alpha < 200)
+                {
+                    continue;
+                }
                 int dr = px.Red - medR;
                 int dg = px.Green - medG;
                 int db = px.Blue - medB;
@@ -996,43 +1813,67 @@ internal static class OCRTranslationOverlayBuilder
         Color fg;
         if (fgSamples.Count > 0 && maxDist > 0)
         {
-            int cut = (int)(maxDist * 0.65);
-            long sumR = 0, sumG = 0, sumB = 0;
-            int count = 0;
+            // Pick the dominant text color when one region contains a short high-contrast punctuation mark
+            // after a larger colored phrase. A stricter cutoff can discard the actual phrase color.
+            int cut = (int)(maxDist * 0.55);
+            Dictionary<int, (int Count, long Red, long Green, long Blue, long Contrast)> colorBuckets = [];
             foreach (var sample in fgSamples)
             {
-                if (sample.Dist >= cut)
+                if (sample.Dist < cut)
                 {
-                    sumR += sample.Color.Red;
-                    sumG += sample.Color.Green;
-                    sumB += sample.Color.Blue;
-                    count++;
+                    continue;
+                }
+
+                int key = ((sample.Color.Red >> 4) << 8) | ((sample.Color.Green >> 4) << 4) | (sample.Color.Blue >> 4);
+                if (colorBuckets.TryGetValue(key, out var bucket))
+                {
+                    colorBuckets[key] = (
+                        bucket.Count + 1,
+                        bucket.Red + sample.Color.Red,
+                        bucket.Green + sample.Color.Green,
+                        bucket.Blue + sample.Color.Blue,
+                        bucket.Contrast + sample.Dist);
+                }
+                else
+                {
+                    colorBuckets[key] = (1, sample.Color.Red, sample.Color.Green, sample.Color.Blue, sample.Dist);
                 }
             }
 
-            fg = count > 0
-                ? Color.FromRgb((byte)(sumR / count), (byte)(sumG / count), (byte)(sumB / count))
-                : Color.FromRgb(20, 20, 20);
+            var dominant = colorBuckets.Values.OrderByDescending(bucket => bucket.Count)
+                .ThenByDescending(bucket => bucket.Contrast).FirstOrDefault();
+            fg = dominant.Count > 0
+                ? Color.FromRgb((byte)(dominant.Red / dominant.Count), (byte)(dominant.Green / dominant.Count), (byte)(dominant.Blue / dominant.Count))
+                : BestContrastForeground(bg);
+
+            // Outlined anime subtitles often have a white fill and a dark blue stroke.
+            // The stroke has higher contrast against the pale frame and can win the normal
+            // dominant-color vote, so prefer a clearly sampled near-white fill in that case.
+            if (RelativeLuminance(fg) < 0.5)
+            {
+                var lightFill = fgSamples
+                    .Where(sample => sample.Color.Red >= 220 && sample.Color.Green >= 220 && sample.Color.Blue >= 220 && sample.Dist >= 28 * 28)
+                    .GroupBy(sample => ((sample.Color.Red >> 4) << 8) | ((sample.Color.Green >> 4) << 4) | (sample.Color.Blue >> 4))
+                    .Select(group => new
+                    {
+                        Count = group.Count(),
+                        Red = group.Average(sample => sample.Color.Red),
+                        Green = group.Average(sample => sample.Color.Green),
+                        Blue = group.Average(sample => sample.Color.Blue)
+                    })
+                    .OrderByDescending(group => group.Count)
+                    .FirstOrDefault();
+
+                if (lightFill is { Count: >= 3 })
+                {
+                    fg = Color.FromRgb((byte)lightFill.Red, (byte)lightFill.Green, (byte)lightFill.Blue);
+                }
+            }
+
         }
         else
         {
-            fg = Color.FromRgb(20, 20, 20);
-        }
-
-        if (ContrastRatio(bg, fg) < 4.5)
-        {
-            Color softLight = Color.FromRgb(245, 245, 245);
-            Color softDark = Color.FromRgb(20, 20, 20);
-            double lightRatio = ContrastRatio(bg, softLight);
-            double darkRatio = ContrastRatio(bg, softDark);
-            if (Math.Max(lightRatio, darkRatio) >= 4.5)
-            {
-                fg = lightRatio >= darkRatio ? softLight : softDark;
-            }
-            else
-            {
-                fg = ContrastRatio(bg, Colors.White) >= ContrastRatio(bg, Colors.Black) ? Colors.White : Colors.Black;
-            }
+            fg = BestContrastForeground(bg);
         }
 
         return (bg, fg);
@@ -1064,6 +1905,13 @@ internal static class OCRTranslationOverlayBuilder
         double l1 = RelativeLuminance(a);
         double l2 = RelativeLuminance(b);
         return (Math.Max(l1, l2) + 0.05) / (Math.Min(l1, l2) + 0.05);
+    }
+
+    private static Color BestContrastForeground(Color background)
+    {
+        Color light = Color.FromRgb(245, 245, 245);
+        Color dark = Color.FromRgb(20, 20, 20);
+        return ContrastRatio(background, light) >= ContrastRatio(background, dark) ? light : dark;
     }
 
     private static bool IsCjkOrFullwidth(char ch) =>

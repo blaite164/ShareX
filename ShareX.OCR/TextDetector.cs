@@ -29,7 +29,7 @@ using SkiaSharp;
 
 namespace ShareX.OCR;
 
-internal readonly record struct DetectedTextBox(SKPoint[] Box, SKBitmap? PreCropped = null);
+internal readonly record struct DetectedTextBox(SKPoint[] Box, SKBitmap? PreCropped = null, SKPoint[]? OutlinePoints = null, SKPoint[][]? ArcColumns = null);
 
 // Finds text lines with a DB (differentiable binarization) model. The model returns a text probability for every pixel,
 // and each connected area above the threshold becomes one rotated box.
@@ -119,7 +119,10 @@ internal sealed class TextDetector : IDisposable
 
             if (SKPoint.Distance(scaled[0], scaled[1]) > MinBoxSize && SKPoint.Distance(scaled[0], scaled[3]) > MinBoxSize)
             {
-                boxes.Add(new DetectedTextBox(scaled, raw.PreCropped));
+                SKPoint[]? scaledOutline = raw.OutlinePoints?.Select(point => new SKPoint(
+                    Math.Clamp(point.X * scaleX, 0, image.Width - 1),
+                    Math.Clamp(point.Y * scaleY, 0, image.Height - 1))).ToArray();
+                boxes.Add(new DetectedTextBox(scaled, raw.PreCropped, scaledOutline, raw.ArcColumns));
             }
             else
             {
@@ -178,10 +181,11 @@ internal sealed class TextDetector : IDisposable
             if (sourceBitmap != null && pixelCount >= 120 && meanProb >= 0.60f && fillRatio < 0.56f && shortSide >= 12f)
             {
                 List<SKPoint> arcPoints = BuildScaledArcPoints(allPixels, probabilities, width, scaleX, scaleY);
-                SKBitmap? unwarped = TryUnwarpArcCrop(sourceBitmap, arcPoints);
+                SKBitmap? unwarped = TryUnwarpArcCrop(sourceBitmap, arcPoints, out SKPoint[][]? arcColumns);
                 if (unwarped != null)
                 {
-                    yield return new DetectedTextBox(box, unwarped);
+                    SKPoint[]? outline = BuildArcTextOutline(arcPoints, scaleX, scaleY);
+                    yield return new DetectedTextBox(box, unwarped, outline, arcColumns);
                     continue;
                 }
             }
@@ -239,6 +243,53 @@ internal sealed class TextDetector : IDisposable
         }
 
         return scaledPoints;
+    }
+
+    private static SKPoint[]? BuildArcTextOutline(List<SKPoint> sourcePoints, float scaleX, float scaleY)
+    {
+        if (sourcePoints.Count < 60 || scaleX <= 0f || scaleY <= 0f)
+        {
+            return null;
+        }
+
+        // Make a narrow ribbon around the detected glyph pixels. The detector box around an
+        // arc includes the empty space under the letters; the per-column envelope follows the
+        // glyph band instead, so the preview outline does not box the face or other content.
+        int binSize = Math.Max(1, (int)MathF.Round(scaleX * 2f));
+        List<(int Bin, float MinY, float MaxY, int Count)> columns = sourcePoints
+            .GroupBy(point => (int)MathF.Floor(point.X / binSize))
+            .Select(group => (Bin: group.Key, MinY: group.Min(point => point.Y), MaxY: group.Max(point => point.Y), Count: group.Count()))
+            .Where(column => column.Count >= 2)
+            .OrderBy(column => column.Bin)
+            .ToList();
+        if (columns.Count < 8)
+        {
+            return null;
+        }
+
+        // Smooth isolated detector specks without rounding away narrow glyphs.
+        float MedianAt(int index, bool upper)
+        {
+            List<float> values = [];
+            for (int i = Math.Max(0, index - 2); i <= Math.Min(columns.Count - 1, index + 2); i++)
+            {
+                values.Add(upper ? columns[i].MinY : columns[i].MaxY);
+            }
+            values.Sort();
+            return values[values.Count / 2];
+        }
+
+        List<SKPoint> outline = new(columns.Count * 2);
+        for (int i = 0; i < columns.Count; i++)
+        {
+            outline.Add(new SKPoint(columns[i].Bin * binSize / scaleX, MedianAt(i, true) / scaleY));
+        }
+        for (int i = columns.Count - 1; i >= 0; i--)
+        {
+            outline.Add(new SKPoint((columns[i].Bin + 1) * binSize / scaleX, MedianAt(i, false) / scaleY));
+        }
+
+        return outline.Count >= 8 ? [.. outline] : null;
     }
 
     private List<SKPoint[]>? TrySplitMergedComponent(
@@ -405,8 +456,9 @@ internal sealed class TextDetector : IDisposable
         return (edgePixels, allPixels, pixelCount, meanProb);
     }
 
-    private static SKBitmap? TryUnwarpArcCrop(SKBitmap sourceBitmap, List<SKPoint> points)
+    private static SKBitmap? TryUnwarpArcCrop(SKBitmap sourceBitmap, List<SKPoint> points, out SKPoint[][]? arcColumns)
     {
+        arcColumns = null;
         int n = points.Count;
         if (n < 60 || sourceBitmap.Width < 16 || sourceBitmap.Height < 16 || sourceBitmap.BytesPerPixel < 4)
         {
@@ -522,30 +574,32 @@ internal sealed class TextDetector : IDisposable
 
         bool centerBelow = cy > meanY;
         int nBins = Math.Clamp((int)(aSpan * rMid / 6.0), 10, 60);
+        List<double>[] radialBins = new List<double>[nBins];
+        for (int i = 0; i < radialBins.Length; i++)
+        {
+            radialBins[i] = [];
+        }
+        for (int i = 0; i < n; i++)
+        {
+            int bin = Math.Clamp((int)((shifted[i] - aLo) / aSpan * nBins), 0, nBins - 1);
+            radialBins[bin].Add(dists[i]);
+        }
+
         List<double> binThicks = new(nBins);
         List<double> binMids = new(nBins);
-        double binStep = aSpan / nBins;
 
         for (int k = 0; k < nBins; k++)
         {
-            double b0 = aLo + (k * binStep);
-            double b1 = b0 + binStep;
-            List<double> dk = [];
-            for (int i = 0; i < n; i++)
-            {
-                if (shifted[i] >= b0 && shifted[i] <= b1)
-                {
-                    dk.Add(dists[i]);
-                }
-            }
-
+            List<double> dk = radialBins[k];
             if (dk.Count >= 5)
             {
                 dk.Sort();
                 double rLo = SortedPercentile(dk, 0.05);
                 double rHi = SortedPercentile(dk, 0.95);
                 binThicks.Add(rHi - rLo);
-                binMids.Add(0.5 * (rLo + rHi));
+                // Use the outer ink edge to keep the circle fit centered on caption text
+                // when the connected detector region also contains an object below it.
+                binMids.Add(SortedPercentile(dk, 0.85));
             }
         }
 
@@ -586,6 +640,17 @@ internal sealed class TextDetector : IDisposable
         }
 
         SKBitmap output = new(new SKImageInfo(outW, outH, SKColorType.Bgra8888, SKAlphaType.Opaque));
+        arcColumns = new SKPoint[outW][];
+        for (int ux = 0; ux < outW; ux++)
+        {
+            double topRadius = rMid - (vDir * halfH);
+            double bottomRadius = rMid + (vDir * halfH);
+            arcColumns[ux] =
+            [
+                new SKPoint((float)(cx + (topRadius * colCos[ux])), (float)(cy + (topRadius * colSin[ux]))),
+                new SKPoint((float)(cx + (bottomRadius * colCos[ux])), (float)(cy + (bottomRadius * colSin[ux])))
+            ];
+        }
         ReadOnlySpan<byte> srcPixels = sourceBitmap.GetPixelSpan();
         int srcW = sourceBitmap.Width;
         int srcH = sourceBitmap.Height;

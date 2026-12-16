@@ -636,7 +636,8 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
             for (int i = 0; i < blocks.Count; i++)
             {
                 OCRTranslationBlock b = blocks[i];
-                string translated = i < translatedSegments.Count ? translatedSegments[i] : b.OriginalText;
+                string translated = OCRTranslationOverlayBuilder.NormalizeRepeatedDashes(
+                    i < translatedSegments.Count ? translatedSegments[i] : b.OriginalText);
                 overlays.Add(new OCRTranslatedOverlay(
                     b.Bounds,
                     b.OriginalText,
@@ -649,7 +650,15 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
                     b.IsBold,
                     b.IsSingleLine,
                     b.SafeLeft,
-                    b.SafeRight));
+                    b.SafeRight,
+                    b.BackgroundGradient,
+                    b.BackgroundGradientBounds,
+                    b.LetterContours,
+                    b.BackgroundGradientStart,
+                    b.BackgroundGradientEnd,
+                    b.SkipOverlay,
+                    b.RotationAngle,
+                    b.SelectionPolygons));
             }
 
             CachedTranslation entry = new(blocks, translatedSegments, overlays);

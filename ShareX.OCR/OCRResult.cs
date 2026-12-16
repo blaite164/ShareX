@@ -30,7 +30,7 @@ namespace ShareX.OCR;
 
 // One detected piece of text. Points are the corners of its box in image coordinates: top-left, top-right,
 // bottom-right, bottom-left.
-public sealed record OCRTextRegion(SKPoint[] Points, string Text, float Score)
+public sealed record OCRTextRegion(SKPoint[] Points, string Text, float Score, IReadOnlyList<SKPoint[]>? LetterContours = null, bool IsCurved = false)
 {
     public SKRect Bounds { get; } = Geometry.GetBounds(Points);
 }
