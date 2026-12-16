@@ -25,6 +25,7 @@
 
 using ShareX.HelpersLib;
 using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace ShareX.Tools;
@@ -233,6 +234,221 @@ public static partial class OCRTranslationService
 
         return output;
     }
+
+    // Translate related OCR rows together so providers can resolve phrases split across visual lines,
+    // then distribute the paragraph translation back over the same row boxes.
+    public static async Task<IReadOnlyList<string>> TranslateContextualBatchAsync(
+        IReadOnlyList<string> segments,
+        IReadOnlyList<bool> startsParagraph,
+        IReadOnlyList<float> layoutWeights,
+        OCRTranslationRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(segments);
+        ArgumentNullException.ThrowIfNull(startsParagraph);
+        ArgumentNullException.ThrowIfNull(layoutWeights);
+        ArgumentNullException.ThrowIfNull(request);
+
+        if (startsParagraph.Count != segments.Count || layoutWeights.Count != segments.Count)
+        {
+            throw new ArgumentException("OCR segment metadata must match the segment count.");
+        }
+
+        if (segments.Count == 0)
+        {
+            return [];
+        }
+
+        string[] output = new string[segments.Count];
+        List<string> translationUnits = [];
+        List<(int Start, int Count)> groups = [];
+
+        for (int index = 0; index < segments.Count;)
+        {
+            if (string.IsNullOrWhiteSpace(segments[index]))
+            {
+                output[index] = segments[index];
+                index++;
+                continue;
+            }
+
+            int start = index++;
+            while (index < segments.Count &&
+                   !startsParagraph[index] &&
+                   !string.IsNullOrWhiteSpace(segments[index]))
+            {
+                index++;
+            }
+
+            int count = index - start;
+            translationUnits.Add(JoinSegmentsForContext(segments, start, count));
+            groups.Add((start, count));
+        }
+
+        if (translationUnits.Count == 0)
+        {
+            return output;
+        }
+
+        IReadOnlyList<string> translatedUnits = await TranslateBatchAsync(translationUnits, request, cancellationToken);
+        for (int groupIndex = 0; groupIndex < groups.Count; groupIndex++)
+        {
+            (int start, int count) = groups[groupIndex];
+            string translated = groupIndex < translatedUnits.Count ? translatedUnits[groupIndex] : translationUnits[groupIndex];
+            if (count == 1)
+            {
+                output[start] = translated;
+                continue;
+            }
+
+            float[] weights = new float[count];
+            for (int i = 0; i < count; i++)
+            {
+                float width = layoutWeights[start + i];
+                weights[i] = float.IsFinite(width) ? Math.Max(1f, width) : Math.Max(1, segments[start + i].Length);
+            }
+
+            string[] translatedSegments = SplitTranslationByLayout(translated, weights);
+            Array.Copy(translatedSegments, 0, output, start, count);
+        }
+
+        return output;
+    }
+
+    private static string JoinSegmentsForContext(IReadOnlyList<string> segments, int start, int count)
+    {
+        StringBuilder joined = new();
+        Rune lastRune = Rune.ReplacementChar;
+        for (int i = start; i < start + count; i++)
+        {
+            string segment = segments[i].Trim();
+            if (segment.Length == 0)
+            {
+                continue;
+            }
+
+            Rune firstRune = GetFirstRune(segment);
+            if (joined.Length > 0 && !IsCjkOrFullwidth(lastRune) && !IsCjkOrFullwidth(firstRune))
+            {
+                joined.Append(' ');
+            }
+
+            joined.Append(segment);
+            lastRune = GetLastRune(segment);
+        }
+
+        return joined.ToString();
+    }
+
+    private static Rune GetFirstRune(string text)
+    {
+        foreach (Rune rune in text.EnumerateRunes())
+        {
+            return rune;
+        }
+
+        return Rune.ReplacementChar;
+    }
+
+    private static Rune GetLastRune(string text)
+    {
+        Rune last = Rune.ReplacementChar;
+        foreach (Rune rune in text.EnumerateRunes())
+        {
+            last = rune;
+        }
+
+        return last;
+    }
+
+    private static bool IsCjkOrFullwidth(Rune rune) =>
+        rune.Value is (>= 0x3000 and <= 0x30FF) or (>= 0x3400 and <= 0x4DBF) or (>= 0x4E00 and <= 0x9FFF)
+            or (>= 0xAC00 and <= 0xD7AF) or (>= 0xF900 and <= 0xFAFF) or (>= 0xFE30 and <= 0xFE4F)
+            or (>= 0xFF00 and <= 0xFFEF) or (>= 0x20000 and <= 0x323AF);
+
+    private static string[] SplitTranslationByLayout(string translated, IReadOnlyList<float> layoutWeights)
+    {
+        string[] output = new string[layoutWeights.Count];
+        string normalized = Regex.Replace(translated.Trim(), @"\s+", " ");
+        if (normalized.Length == 0)
+        {
+            return output;
+        }
+
+        bool hasWordSeparators = normalized.Contains(' ');
+        string tokenSeparator = hasWordSeparators ? " " : string.Empty;
+        List<string> tokens = hasWordSeparators
+            ? normalized.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList()
+            : GetTextElements(normalized);
+
+        if (tokens.Count < layoutWeights.Count)
+        {
+            int widestIndex = 0;
+            for (int i = 1; i < layoutWeights.Count; i++)
+            {
+                if (layoutWeights[i] > layoutWeights[widestIndex])
+                {
+                    widestIndex = i;
+                }
+            }
+
+            output[widestIndex] = normalized;
+            return output;
+        }
+
+        double[] tokenWidths = tokens.Select(GetTokenWidth).ToArray();
+        double[] cumulativeTokenWidths = new double[tokenWidths.Length + 1];
+        for (int i = 0; i < tokenWidths.Length; i++)
+        {
+            cumulativeTokenWidths[i + 1] = cumulativeTokenWidths[i] + tokenWidths[i];
+        }
+
+        double totalLayoutWeight = layoutWeights.Sum(weight => Math.Max(1f, weight));
+        double totalTokenWidth = cumulativeTokenWidths[^1];
+        double cumulativeLayoutWeight = 0;
+        int firstToken = 0;
+
+        for (int segmentIndex = 0; segmentIndex < layoutWeights.Count - 1; segmentIndex++)
+        {
+            cumulativeLayoutWeight += Math.Max(1f, layoutWeights[segmentIndex]);
+            double targetWidth = totalTokenWidth * cumulativeLayoutWeight / totalLayoutWeight;
+            int minEnd = firstToken + 1;
+            int maxEnd = tokens.Count - (layoutWeights.Count - segmentIndex - 1);
+            int bestEnd = minEnd;
+            double bestDifference = double.MaxValue;
+
+            for (int end = minEnd; end <= maxEnd; end++)
+            {
+                double difference = Math.Abs(cumulativeTokenWidths[end] - targetWidth);
+                if (difference < bestDifference)
+                {
+                    bestDifference = difference;
+                    bestEnd = end;
+                }
+            }
+
+            output[segmentIndex] = string.Join(tokenSeparator, tokens.Skip(firstToken).Take(bestEnd - firstToken));
+            firstToken = bestEnd;
+        }
+
+        output[^1] = string.Join(tokenSeparator, tokens.Skip(firstToken));
+        return output;
+    }
+
+    private static List<string> GetTextElements(string text)
+    {
+        List<string> elements = [];
+        TextElementEnumerator enumerator = StringInfo.GetTextElementEnumerator(text);
+        while (enumerator.MoveNext())
+        {
+            elements.Add((string)enumerator.Current!);
+        }
+
+        return elements;
+    }
+
+    private static double GetTokenWidth(string token) =>
+        Math.Max(1, token.EnumerateRunes().Count(rune => !Rune.IsWhiteSpace(rune)));
 
     private static string PreserveStraightDoubleQuotes(string source, string translated)
     {

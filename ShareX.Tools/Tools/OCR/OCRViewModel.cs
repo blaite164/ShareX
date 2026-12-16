@@ -622,8 +622,10 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
                 GetActiveAIModelId(),
                 _aiOptions);
 
-            IReadOnlyList<string> translatedSegments = await OCRTranslationService.TranslateBatchAsync(
+            IReadOnlyList<string> translatedSegments = await OCRTranslationService.TranslateContextualBatchAsync(
                 [.. blocks.Select(b => b.OriginalText)],
+                [.. blocks.Select(b => b.StartsParagraph)],
+                [.. blocks.Select(b => b.Bounds.Width)],
                 request,
                 cts.Token);
 
