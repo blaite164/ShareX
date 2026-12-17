@@ -276,23 +276,24 @@ public class OCRPreview : Control
         IReadOnlyList<OCRTranslatedOverlay> overlays,
         Color accentColor)
     {
-        // Curved detections are deliberately left untouched until one continuous,
-        // correctly oriented overlay can be produced for the whole text run.
-        if (overlays.Any(overlay => overlay.SkipOverlay))
+        // Skip only blocks that cannot be rendered safely. One curved or low-contrast
+        // block must not suppress unrelated, readable translations in the same image.
+        OCRTranslatedOverlay[] renderableOverlays = overlays.Where(overlay => !overlay.SkipOverlay).ToArray();
+        if (renderableOverlays.Length == 0)
         {
             return;
         }
 
         IPen hoverPen = new Pen(new SolidColorBrush(accentColor), 1.5);
         IPen copiedPen = new Pen(new SolidColorBrush(accentColor), 2.5);
-        List<(OCRTranslatedOverlay Overlay, Rect Rect, FormattedText Text, CurvedTextPath? CurvedPath, float RotationAngle, Point RotationCenter)> items = new(overlays.Count);
-        CurvedTextPath?[] curvedPaths = GetCachedCurvedTextPaths(overlays, imageRect, regionScale);
+        List<(OCRTranslatedOverlay Overlay, Rect Rect, FormattedText Text, CurvedTextPath? CurvedPath, float RotationAngle, Point RotationCenter)> items = new(renderableOverlays.Length);
+        CurvedTextPath?[] curvedPaths = GetCachedCurvedTextPaths(renderableOverlays, imageRect, regionScale);
 
-        for (int overlayIndex = 0; overlayIndex < overlays.Count; overlayIndex++)
+        for (int overlayIndex = 0; overlayIndex < renderableOverlays.Length; overlayIndex++)
         {
-            OCRTranslatedOverlay overlay = overlays[overlayIndex];
+            OCRTranslatedOverlay overlay = renderableOverlays[overlayIndex];
             SolidColorBrush fgBrush = new(overlay.ForegroundColor);
-            Rect verticalSafeRect = GetOverlayVerticalSafeRect(overlay, overlays, imageRect, regionScale);
+            Rect verticalSafeRect = GetOverlayVerticalSafeRect(overlay, renderableOverlays, imageRect, regionScale);
             float rotationAngle = overlay.RotationAngle;
             OCRTranslatedOverlay fitOverlay = overlay;
             if (MathF.Abs(rotationAngle) >= 12f)

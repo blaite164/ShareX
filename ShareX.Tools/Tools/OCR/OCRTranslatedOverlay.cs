@@ -96,6 +96,7 @@ internal static class OCRTranslationOverlayBuilder
         public Color Background;
         public Color Foreground;
         public float InkDensity;
+        public IReadOnlyList<Color>? ContrastBackgroundSamples;
         public IReadOnlyList<Color>? BackgroundGradient;
         public SKRect? BackgroundGradientBounds;
         public SKPoint? BackgroundGradientStart;
@@ -169,6 +170,7 @@ internal static class OCRTranslationOverlayBuilder
                 Background = curBg,
                 Foreground = curFg,
                 InkDensity = inkDensity,
+                ContrastBackgroundSamples = regionGradient,
                 BackgroundGradient = useRegionGradient ? regionGradient : null,
                 BackgroundGradientBounds = useRegionGradient ? cur.Bounds : null,
                 BackgroundGradientStart = useRegionGradient ? gradientStart : null,
@@ -183,6 +185,14 @@ internal static class OCRTranslationOverlayBuilder
         if (!isVertical)
         {
             SetParagraphBackgrounds(overlayBlocks, sourceBitmap);
+        }
+
+        foreach (MutableBlock block in overlayBlocks)
+        {
+            var foregroundCheck = EnsureReadableForeground(block.Foreground, block.Background,
+                block.ContrastBackgroundSamples, block.BackgroundGradient);
+            block.Foreground = foregroundCheck.Foreground;
+            block.SkipOverlay |= foregroundCheck.SkipOverlay;
         }
 
         NormalizeAdjacentLineFontSizes(overlayBlocks);
@@ -1846,13 +1856,14 @@ internal static class OCRTranslationOverlayBuilder
                 ? Color.FromRgb((byte)(dominant.Red / dominant.Count), (byte)(dominant.Green / dominant.Count), (byte)(dominant.Blue / dominant.Count))
                 : BestContrastForeground(bg);
 
-            // Outlined anime subtitles often have a white fill and a dark blue stroke.
-            // The stroke has higher contrast against the pale frame and can win the normal
-            // dominant-color vote, so prefer a clearly sampled near-white fill in that case.
-            if (RelativeLuminance(fg) < 0.5)
+            // Outlined subtitles on darker frames often have a white fill and a dark stroke.
+            // Only apply this correction when white is clearly distinct from the sampled
+            // background; otherwise near-white background/antialiasing pixels can outvote
+            // actual dark text on a light page.
+            if (RelativeLuminance(fg) < 0.5 && RelativeLuminance(bg) < 0.85)
             {
                 var lightFill = fgSamples
-                    .Where(sample => sample.Color.Red >= 220 && sample.Color.Green >= 220 && sample.Color.Blue >= 220 && sample.Dist >= 28 * 28)
+                    .Where(sample => sample.Color.Red >= 220 && sample.Color.Green >= 220 && sample.Color.Blue >= 220 && sample.Dist >= 45 * 45)
                     .GroupBy(sample => ((sample.Color.Red >> 4) << 8) | ((sample.Color.Green >> 4) << 4) | (sample.Color.Blue >> 4))
                     .Select(group => new
                     {
@@ -1905,6 +1916,97 @@ internal static class OCRTranslationOverlayBuilder
         double l1 = RelativeLuminance(a);
         double l2 = RelativeLuminance(b);
         return (Math.Max(l1, l2) + 0.05) / (Math.Min(l1, l2) + 0.05);
+    }
+
+    private static (Color Foreground, bool SkipOverlay) EnsureReadableForeground(
+        Color foreground,
+        Color background,
+        IReadOnlyList<Color>? regionBackgroundSamples,
+        IReadOnlyList<Color>? displayBackgroundSamples)
+    {
+        const double minimumContrastRatio = 3.0;
+        bool hasRegionSamples = regionBackgroundSamples is { Count: > 0 };
+        bool hasDisplaySamples = displayBackgroundSamples is { Count: > 0 };
+        bool needsCorrection = false;
+        if (hasRegionSamples)
+        {
+            needsCorrection |= HasSustainedLowContrast(foreground, regionBackgroundSamples!);
+        }
+        if (hasDisplaySamples)
+        {
+            needsCorrection |= HasSustainedLowContrast(foreground, displayBackgroundSamples!);
+        }
+        if (!hasRegionSamples && !hasDisplaySamples)
+        {
+            // SampleColors derives this representative from many pixels around the text.
+            needsCorrection = ContrastRatio(foreground, background) < minimumContrastRatio;
+        }
+
+        if (!needsCorrection)
+        {
+            return (foreground, false);
+        }
+
+        // Keep each text block independent so one problematic line never recolors its peers.
+        // Evaluate the fallback against all available samples, but ignore isolated low-contrast
+        // points when deciding whether to change a color that is otherwise visibly readable.
+        List<Color> samples = [];
+        if (hasRegionSamples) samples.AddRange(regionBackgroundSamples!);
+        if (hasDisplaySamples) samples.AddRange(displayBackgroundSamples!);
+        if (samples.Count == 0) samples.Add(background);
+        Color dark = Color.FromRgb(20, 20, 20);
+        Color light = Color.FromRgb(245, 245, 245);
+        Color fallback = GetLowerPercentileContrast(light, samples) > GetLowerPercentileContrast(dark, samples) ? light : dark;
+        bool fallbackStillFails = false;
+        if (hasRegionSamples)
+        {
+            fallbackStillFails |= HasSustainedLowContrast(fallback, regionBackgroundSamples!);
+        }
+        if (hasDisplaySamples)
+        {
+            fallbackStillFails |= HasSustainedLowContrast(fallback, displayBackgroundSamples!);
+        }
+        if (!hasRegionSamples && !hasDisplaySamples)
+        {
+            fallbackStillFails = ContrastRatio(fallback, background) < minimumContrastRatio;
+        }
+
+        return (fallback, fallbackStillFails);
+    }
+
+    private static bool HasSustainedLowContrast(Color foreground, IReadOnlyList<Color> backgrounds)
+    {
+        if (backgrounds.Count == 0)
+        {
+            return false;
+        }
+
+        int minimumLowContrastSamples = Math.Max(3, (int)Math.Ceiling(backgrounds.Count * 0.2));
+        int lowContrastSamples = 0;
+        int longestLowContrastRun = 0;
+        int currentLowContrastRun = 0;
+        foreach (Color background in backgrounds)
+        {
+            if (ContrastRatio(foreground, background) < 3.0)
+            {
+                lowContrastSamples++;
+                currentLowContrastRun++;
+                longestLowContrastRun = Math.Max(longestLowContrastRun, currentLowContrastRun);
+            }
+            else
+            {
+                currentLowContrastRun = 0;
+            }
+        }
+
+        return lowContrastSamples >= minimumLowContrastSamples && longestLowContrastRun >= 3;
+    }
+
+    private static double GetLowerPercentileContrast(Color foreground, IReadOnlyList<Color> backgrounds)
+    {
+        double[] ratios = backgrounds.Select(background => ContrastRatio(foreground, background)).OrderBy(ratio => ratio).ToArray();
+        int lowerPercentileIndex = Math.Clamp((int)Math.Floor((ratios.Length - 1) * 0.2), 0, ratios.Length - 1);
+        return ratios[lowerPercentileIndex];
     }
 
     private static Color BestContrastForeground(Color background)
