@@ -636,6 +636,8 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
                 [.. blocks.Select(b => b.OriginalText)],
                 [.. blocks.Select(b => b.StartsParagraph)],
                 [.. blocks.Select(b => b.Bounds.Width)],
+                [.. blocks.Select(b => b.SameVisualRowAsPrevious)],
+                [.. blocks.Select(b => b.IsMultiColumnRow)],
                 request,
                 cts.Token);
 

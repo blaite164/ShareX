@@ -306,9 +306,9 @@ public static partial class OCRTranslationService
         return string.IsNullOrWhiteSpace(detail) ? message : $"{message}\n\n{detail}";
     }
 
-    // Translate related OCR rows together so providers can resolve phrases split across visual lines,
-    // then distribute the paragraph translation back over the same row boxes.
-    public static async Task<IReadOnlyList<string>> TranslateContextualBatchAsync(
+    // Keep paragraph lines together for context. Multi-column rows use protected cell boundaries
+    // so the contextual translation can be restored to the original boxes without guessing by width.
+    public static Task<IReadOnlyList<string>> TranslateContextualBatchAsync(
         IReadOnlyList<string> segments,
         IReadOnlyList<bool> startsParagraph,
         IReadOnlyList<float> layoutWeights,
@@ -316,11 +316,28 @@ public static partial class OCRTranslationService
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(segments);
+        return TranslateContextualBatchAsync(segments, startsParagraph, layoutWeights,
+            new bool[segments.Count], new bool[segments.Count], request, cancellationToken);
+    }
+
+    public static async Task<IReadOnlyList<string>> TranslateContextualBatchAsync(
+        IReadOnlyList<string> segments,
+        IReadOnlyList<bool> startsParagraph,
+        IReadOnlyList<float> layoutWeights,
+        IReadOnlyList<bool> sameVisualRowAsPrevious,
+        IReadOnlyList<bool> isMultiColumnRow,
+        OCRTranslationRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(segments);
         ArgumentNullException.ThrowIfNull(startsParagraph);
         ArgumentNullException.ThrowIfNull(layoutWeights);
+        ArgumentNullException.ThrowIfNull(sameVisualRowAsPrevious);
+        ArgumentNullException.ThrowIfNull(isMultiColumnRow);
         ArgumentNullException.ThrowIfNull(request);
 
-        if (startsParagraph.Count != segments.Count || layoutWeights.Count != segments.Count)
+        if (startsParagraph.Count != segments.Count || layoutWeights.Count != segments.Count ||
+            sameVisualRowAsPrevious.Count != segments.Count || isMultiColumnRow.Count != segments.Count)
         {
             throw new ArgumentException("OCR segment metadata must match the segment count.");
         }
@@ -332,7 +349,7 @@ public static partial class OCRTranslationService
 
         string[] output = new string[segments.Count];
         List<string> translationUnits = [];
-        List<(int Start, int Count)> groups = [];
+        List<(int Start, int Count, string[]? Markers)> groups = [];
 
         for (int index = 0; index < segments.Count;)
         {
@@ -344,8 +361,47 @@ public static partial class OCRTranslationService
             }
 
             int start = index++;
+            if (isMultiColumnRow[start])
+            {
+                int end = index;
+                while (end < segments.Count && isMultiColumnRow[end] && sameVisualRowAsPrevious[end])
+                {
+                    end++;
+                }
+
+                int rowSegmentCount = end - start;
+                string[]? markers = rowSegmentCount > 1 ? CreateSegmentMarkers(rowSegmentCount) : null;
+                string rowText = markers == null ? segments[start] : JoinMarkedSegments(segments, start, rowSegmentCount, markers);
+
+                // MyMemory limits a query to 500 UTF-8 bytes. Keep the marker-based row
+                // request below that limit; otherwise translate the cells separately.
+                if (markers != null && request.Provider == OCRTranslationProvider.MyMemory &&
+                    Encoding.UTF8.GetByteCount(rowText) > MyMemoryMaxQueryBytes)
+                {
+                    markers = null;
+                }
+
+                if (markers == null)
+                {
+                    for (int cell = start; cell < end; cell++)
+                    {
+                        translationUnits.Add(segments[cell]);
+                        groups.Add((cell, 1, null));
+                    }
+                }
+                else
+                {
+                    translationUnits.Add(rowText);
+                    groups.Add((start, rowSegmentCount, markers));
+                }
+
+                index = end;
+                continue;
+            }
+
             while (index < segments.Count &&
                    !startsParagraph[index] &&
+                   !isMultiColumnRow[index] &&
                    !string.IsNullOrWhiteSpace(segments[index]))
             {
                 index++;
@@ -353,7 +409,7 @@ public static partial class OCRTranslationService
 
             int count = index - start;
             translationUnits.Add(JoinSegmentsForContext(segments, start, count));
-            groups.Add((start, count));
+            groups.Add((start, count, null));
         }
 
         if (translationUnits.Count == 0)
@@ -364,8 +420,30 @@ public static partial class OCRTranslationService
         IReadOnlyList<string> translatedUnits = await TranslateBatchAsync(translationUnits, request, cancellationToken);
         for (int groupIndex = 0; groupIndex < groups.Count; groupIndex++)
         {
-            (int start, int count) = groups[groupIndex];
+            (int start, int count, string[]? markers) = groups[groupIndex];
             string translated = groupIndex < translatedUnits.Count ? translatedUnits[groupIndex] : translationUnits[groupIndex];
+
+            if (markers != null)
+            {
+                if (TrySplitMarkedSegments(translated, markers, out string[] translatedCells))
+                {
+                    Array.Copy(translatedCells, 0, output, start, count);
+                    continue;
+                }
+
+                // A provider may rewrite or drop the boundary tokens. Retry the cells
+                // independently instead of risking text being assigned to the wrong box.
+                string[] cellTexts = segments.Skip(start).Take(count).ToArray();
+                IReadOnlyList<string> independentTranslations = await TranslateBatchAsync(cellTexts, request, cancellationToken);
+                for (int cell = 0; cell < count; cell++)
+                {
+                    output[start + cell] = cell < independentTranslations.Count
+                        ? independentTranslations[cell]
+                        : cellTexts[cell];
+                }
+                continue;
+            }
+
             if (count == 1)
             {
                 output[start] = translated;
@@ -384,6 +462,78 @@ public static partial class OCRTranslationService
         }
 
         return output;
+    }
+
+    private static string[] CreateSegmentMarkers(int segmentCount)
+    {
+        string requestId = Guid.NewGuid().ToString("N");
+        string[] markers = new string[segmentCount + 1];
+        for (int i = 0; i < markers.Length; i++)
+        {
+            markers[i] = $"QZX{requestId}X{i:X}XZQ";
+        }
+        return markers;
+    }
+
+    private static string JoinMarkedSegments(IReadOnlyList<string> segments, int start, int count, IReadOnlyList<string> markers)
+    {
+        StringBuilder joined = new();
+        for (int i = 0; i < count; i++)
+        {
+            if (i > 0)
+            {
+                joined.Append(' ');
+            }
+
+            joined.Append(markers[i]).Append(' ')
+                .Append(segments[start + i].Trim()).Append(' ');
+        }
+
+        joined.Append(markers[count]);
+        return joined.ToString();
+    }
+
+    private static bool TrySplitMarkedSegments(string translated, IReadOnlyList<string> markers, out string[] segments)
+    {
+        segments = new string[markers.Count - 1];
+        int[] markerPositions = new int[markers.Count];
+        for (int i = 0; i < markers.Count; i++)
+        {
+            int position = translated.IndexOf(markers[i], StringComparison.Ordinal);
+            if (position < 0 || translated.IndexOf(markers[i], position + markers[i].Length, StringComparison.Ordinal) >= 0)
+            {
+                return false;
+            }
+
+            markerPositions[i] = position;
+        }
+
+        int firstMarker = markerPositions[0];
+        if (!string.IsNullOrWhiteSpace(translated[..firstMarker]))
+        {
+            return false;
+        }
+
+        for (int i = 0; i < segments.Length; i++)
+        {
+            int currentMarkerEnd = markerPositions[i] + markers[i].Length;
+            int nextMarker = markerPositions[i + 1];
+            if (nextMarker <= currentMarkerEnd)
+            {
+                return false;
+            }
+
+            string segment = translated[currentMarkerEnd..nextMarker].Trim();
+            if (segment.Length == 0)
+            {
+                return false;
+            }
+
+            segments[i] = segment;
+        }
+
+        int cursor = markerPositions[^1] + markers[^1].Length;
+        return string.IsNullOrWhiteSpace(translated[cursor..]);
     }
 
     private static string JoinSegmentsForContext(IReadOnlyList<string> segments, int start, int count)

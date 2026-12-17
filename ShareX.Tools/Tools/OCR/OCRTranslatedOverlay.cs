@@ -78,7 +78,8 @@ internal sealed record OCRTranslationBlock(
     float RotationAngle = 0f,
     IReadOnlyList<SKPoint[]>? SelectionPolygons = null,
     bool IsVerticalText = false,
-    bool RotateImage = false);
+    bool RotateImage = false,
+    bool IsMultiColumnRow = false);
 
 internal static class OCRTranslationOverlayBuilder
 {
@@ -256,7 +257,8 @@ internal static class OCRTranslationOverlayBuilder
                 b.RotationAngle,
                 b.SelectionPolygons,
                 b.IsVerticalText,
-                b.RotateImage));
+                b.RotateImage,
+                b.IsMultiColumnRow));
         }
 
         return finalBlocks;
