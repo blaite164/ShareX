@@ -400,6 +400,7 @@ jobs:
               ""
               "- Expanded multilingual OCR support, including mixed-script and vertical text."
               "- Improved translated-text layout, sizing, color handling, and placement; curved text is skipped when it cannot be fitted reliably."
+              "- Improved curved-text detection and limited page rotation to vertical CJK writing."
               "- Improved translation-service error handling and request-size limits."
               "- Added background OCR model warm-up when an OCR hotkey is configured."
               "- Fork binaries are unsigned; Windows may show an unknown-publisher warning."

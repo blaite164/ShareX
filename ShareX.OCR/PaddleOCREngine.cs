@@ -251,6 +251,7 @@ public sealed partial class PaddleOCREngine : IDisposable
         List<SKPoint[]?> outlines;
         List<SKPoint[][]?> arcColumns;
         List<SKBitmap?> preCropped;
+        List<bool> curvedRegions;
         if (detected.Count == 0)
         {
             float left = Math.Max(0, EdgePadding - 4);
@@ -261,6 +262,7 @@ public sealed partial class PaddleOCREngine : IDisposable
             outlines = [null];
             arcColumns = [null];
             preCropped = [null];
+            curvedRegions = [false];
         }
         else
         {
@@ -269,12 +271,14 @@ public sealed partial class PaddleOCREngine : IDisposable
             outlines = new List<SKPoint[]?>(split.Count);
             arcColumns = new List<SKPoint[][]?>(split.Count);
             preCropped = new List<SKBitmap?>(split.Count);
+            curvedRegions = new List<bool>(split.Count);
             foreach (DetectedTextBox item in split)
             {
                 boxes.Add(item.Box);
                 outlines.Add(item.OutlinePoints);
                 arcColumns.Add(item.ArcColumns);
                 preCropped.Add(item.PreCropped);
+                curvedRegions.Add(item.IsCurved);
             }
         }
 
@@ -302,10 +306,10 @@ public sealed partial class PaddleOCREngine : IDisposable
 
             if (_eslavRecognizer != null)
             {
-                return RecognizeMultilingual(bitmap.Width, bitmap.Height, scale, boxes, outlines, arcColumns, crops, isRotated, angles, minScore);
+                return RecognizeMultilingual(bitmap.Width, bitmap.Height, scale, boxes, outlines, arcColumns, curvedRegions, crops, isRotated, angles, minScore);
             }
 
-            return RecognizeSinglePack(_cjkRecognizer!, bitmap.Width, bitmap.Height, scale, boxes, outlines, arcColumns, crops, isRotated, angles, minScore);
+            return RecognizeSinglePack(_cjkRecognizer!, bitmap.Width, bitmap.Height, scale, boxes, outlines, arcColumns, curvedRegions, crops, isRotated, angles, minScore);
         }
         finally
         {
@@ -329,6 +333,7 @@ public sealed partial class PaddleOCREngine : IDisposable
         List<SKPoint[]> boxes,
         List<SKPoint[]?> outlines,
         List<SKPoint[][]?> arcColumns,
+        List<bool> curvedRegions,
         SKBitmap[] crops,
         bool[] isRotated,
         float[] angles,
@@ -371,8 +376,9 @@ public sealed partial class PaddleOCREngine : IDisposable
                 SKPoint[] points = outlines[i] is { Length: >= 8 } outline
                     ? UnmapPoints(outline, EdgePadding, scale, origWidth, origHeight)
                     : mappedBox;
-                points = ExpandTrailingPunctuationOutline(points, text, arcColumns[i] != null, origWidth, origHeight);
-                regions.Add(new OCRTextRegion(points, text, line.Score, IsCurved: arcColumns[i] != null));
+                bool isCurved = curvedRegions[i] || arcColumns[i] != null;
+                points = ExpandTrailingPunctuationOutline(points, text, isCurved, origWidth, origHeight);
+                regions.Add(new OCRTextRegion(points, text, line.Score, IsCurved: isCurved));
             }
         }
 
@@ -386,6 +392,7 @@ public sealed partial class PaddleOCREngine : IDisposable
         List<SKPoint[]> boxes,
         List<SKPoint[]?> outlines,
         List<SKPoint[][]?> arcColumns,
+        List<bool> curvedRegions,
         SKBitmap[] crops,
         bool[] isRotated,
         float[] angles,
@@ -725,8 +732,9 @@ public sealed partial class PaddleOCREngine : IDisposable
             SKPoint[] points = outlines[i] is { Length: >= 8 } outline
                 ? UnmapPoints(outline, EdgePadding, scale, origWidth, origHeight)
                 : mappedBox;
-            points = ExpandTrailingPunctuationOutline(points, text, arcColumns[i] != null, origWidth, origHeight);
-            regions.Add(new OCRTextRegion(points, text, score, IsCurved: arcColumns[i] != null));
+            bool isCurved = curvedRegions[i] || arcColumns[i] != null;
+            points = ExpandTrailingPunctuationOutline(points, text, isCurved, origWidth, origHeight);
+            regions.Add(new OCRTextRegion(points, text, score, IsCurved: isCurved));
         }
 
         return new OCRResult(regions);

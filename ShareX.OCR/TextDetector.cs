@@ -29,7 +29,12 @@ using SkiaSharp;
 
 namespace ShareX.OCR;
 
-internal readonly record struct DetectedTextBox(SKPoint[] Box, SKBitmap? PreCropped = null, SKPoint[]? OutlinePoints = null, SKPoint[][]? ArcColumns = null);
+internal readonly record struct DetectedTextBox(
+    SKPoint[] Box,
+    SKBitmap? PreCropped = null,
+    SKPoint[]? OutlinePoints = null,
+    SKPoint[][]? ArcColumns = null,
+    bool IsCurved = false);
 
 // Finds text lines with a DB (differentiable binarization) model. The model returns a text probability for every pixel,
 // and each connected area above the threshold becomes one rotated box.
@@ -122,7 +127,7 @@ internal sealed class TextDetector : IDisposable
                 SKPoint[]? scaledOutline = raw.OutlinePoints?.Select(point => new SKPoint(
                     Math.Clamp(point.X * scaleX, 0, image.Width - 1),
                     Math.Clamp(point.Y * scaleY, 0, image.Height - 1))).ToArray();
-                boxes.Add(new DetectedTextBox(scaled, raw.PreCropped, scaledOutline, raw.ArcColumns));
+                boxes.Add(new DetectedTextBox(scaled, raw.PreCropped, scaledOutline, raw.ArcColumns, raw.IsCurved));
             }
             else
             {
@@ -177,6 +182,7 @@ internal sealed class TextDetector : IDisposable
 
             float boxArea = SKPoint.Distance(box[0], box[1]) * SKPoint.Distance(box[0], box[3]);
             float fillRatio = pixelCount / Math.Max(1f, boxArea);
+            bool isCurved = sourceBitmap != null && pixelCount >= 120 && fillRatio < 0.8f && LooksLikeCurvedText(allPixels);
 
             if (sourceBitmap != null && pixelCount >= 120 && meanProb >= 0.60f && fillRatio < 0.56f && shortSide >= 12f)
             {
@@ -185,12 +191,12 @@ internal sealed class TextDetector : IDisposable
                 if (unwarped != null)
                 {
                     SKPoint[]? outline = BuildArcTextOutline(arcPoints, scaleX, scaleY);
-                    yield return new DetectedTextBox(box, unwarped, outline, arcColumns);
+                    yield return new DetectedTextBox(box, unwarped, outline, arcColumns, IsCurved: true);
                     continue;
                 }
             }
 
-            if (shortSide >= 42f && pixelCount >= 2500 &&
+            if (!isCurved && shortSide >= 42f && pixelCount >= 2500 &&
                 TrySplitMergedComponent(probabilities, width, height, allPixels, pixelCount, shortSide, boxArea) is { } splitSubBoxes)
             {
                 foreach (SKPoint[] subBox in splitSubBoxes)
@@ -211,10 +217,99 @@ internal sealed class TextDetector : IDisposable
                 (SKPoint[] expanded, float expandedShortSide) = Geometry.Unclip(box, _unclipRatio);
                 if (expandedShortSide >= MinBoxSize + 2)
                 {
-                    yield return new DetectedTextBox(expanded);
+                    yield return new DetectedTextBox(expanded, IsCurved: isCurved);
                 }
             }
         }
+    }
+
+    // A curved line can still be recognized from its ordinary rectangular crop when the
+    // geometric unwarping cannot fit the arc. Keep that curvature metadata so translation
+    // overlays can be skipped instead of being drawn across the original curved lettering.
+    private static bool LooksLikeCurvedText(List<SKPoint> points)
+    {
+        if (points.Count < 120)
+        {
+            return false;
+        }
+
+        float minX = points.Min(point => point.X);
+        float maxX = points.Max(point => point.X);
+        float minY = points.Min(point => point.Y);
+        float maxY = points.Max(point => point.Y);
+        float width = maxX - minX;
+        float height = maxY - minY;
+        if (width < Math.Max(36f, height * 2.2f))
+        {
+            return false;
+        }
+
+        int binCount = Math.Clamp((int)(width / 7f), 6, 20);
+        List<float>[] yBins = Enumerable.Range(0, binCount).Select(_ => new List<float>()).ToArray();
+        foreach (SKPoint point in points)
+        {
+            int bin = Math.Clamp((int)((point.X - minX) / width * binCount), 0, binCount - 1);
+            yBins[bin].Add(point.Y);
+        }
+
+        List<(float X, float CenterY, float InkHeight)> samples = [];
+        for (int i = 0; i < yBins.Length; i++)
+        {
+            List<float> values = yBins[i];
+            if (values.Count < 6)
+            {
+                continue;
+            }
+
+            values.Sort();
+            float center = values[values.Count / 2];
+            float inkHeight = values[(int)((values.Count - 1) * 0.9f)] - values[(int)((values.Count - 1) * 0.1f)];
+            samples.Add((minX + ((i + 0.5f) * width / binCount), center, inkHeight));
+        }
+
+        if (samples.Count < 6)
+        {
+            return false;
+        }
+
+        // Smooth character-to-character changes before comparing the text band to a straight baseline.
+        float[] centers = new float[samples.Count];
+        for (int i = 0; i < samples.Count; i++)
+        {
+            float[] neighbors = samples.Skip(Math.Max(0, i - 1)).Take(Math.Min(samples.Count, i + 2) - Math.Max(0, i - 1))
+                .Select(sample => sample.CenterY).Order().ToArray();
+            centers[i] = neighbors[neighbors.Length / 2];
+        }
+
+        int edgeCount = Math.Max(2, samples.Count / 5);
+        float startX = samples.Take(edgeCount).Average(sample => sample.X);
+        float startY = centers.Take(edgeCount).Average();
+        float endX = samples.TakeLast(edgeCount).Average(sample => sample.X);
+        float endY = centers.TakeLast(edgeCount).Average();
+        float medianInkHeight = samples.Select(sample => sample.InkHeight).Order().ElementAt(samples.Count / 2);
+        float deviationThreshold = Math.Max(2f, medianInkHeight * 0.22f);
+        List<float> deviations = [];
+        float peakDeviation = 0f;
+
+        for (int i = edgeCount; i < samples.Count - edgeCount; i++)
+        {
+            float t = (samples[i].X - startX) / Math.Max(1f, endX - startX);
+            float deviation = centers[i] - (startY + ((endY - startY) * t));
+            deviations.Add(deviation);
+            if (Math.Abs(deviation) > peakDeviation)
+            {
+                peakDeviation = Math.Abs(deviation);
+            }
+        }
+
+        if (deviations.Count < 3 || peakDeviation < deviationThreshold)
+        {
+            return false;
+        }
+
+        int deviationSign = Math.Sign(deviations.OrderByDescending(deviation => Math.Abs(deviation)).First());
+        int sameSideCount = deviations.Count(deviation => Math.Abs(deviation) >= deviationThreshold && Math.Sign(deviation) == deviationSign);
+        return sameSideCount >= Math.Max(2, (int)Math.Ceiling(deviations.Count * 0.45f));
     }
 
     private List<SKPoint> BuildScaledArcPoints(List<SKPoint> allPixels, float[] probabilities, int width, float scaleX, float scaleY)

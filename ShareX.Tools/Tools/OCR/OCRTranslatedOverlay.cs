@@ -134,7 +134,12 @@ internal static class OCRTranslationOverlayBuilder
             : result.Regions.Max(r => r.Bounds.Right) + 16f;
 
         int verticalCount = result.Lines.Count(line => line.Bounds.Height > line.Bounds.Width * 1.5f && line.Text.Length >= 2);
-        bool isVertical = verticalCount * 2 >= result.Lines.Count;
+        bool hasVerticalGeometry = verticalCount * 2 >= result.Lines.Count;
+        string verticalSourceText = string.Join(' ', result.Lines
+            .Where(line => line.Bounds.Height > line.Bounds.Width * 1.5f && line.Text.Length >= 2)
+            .Select(line => line.Text));
+        bool hasVerticalWritingScript = verticalCount >= 2 && GetFullHeightGlyphRatio(verticalSourceText) >= 0.5f;
+        bool isVertical = hasVerticalGeometry && hasVerticalWritingScript;
         bool rotateImage = isVertical && !isVerticalWritingTarget;
 
         List<(SKRect Bounds, string Text, float FontSize, bool StartsParagraph, bool SameRow, bool MultiCol)> rawBlocks =

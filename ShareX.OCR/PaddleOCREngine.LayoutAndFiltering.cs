@@ -332,7 +332,7 @@ public sealed partial class PaddleOCREngine
 
         for (int i = 0; i < boxes.Count; i++)
         {
-            if (detected[i].PreCropped != null)
+            if (detected[i].PreCropped != null || detected[i].IsCurved)
             {
                 boundsArr[i] = Geometry.GetBounds(boxes[i]);
                 continue;
@@ -371,7 +371,7 @@ public sealed partial class PaddleOCREngine
         List<DetectedTextBox> result = new(detected.Count + 4);
         for (int i = 0; i < detected.Count; i++)
         {
-            if (detected[i].PreCropped != null)
+            if (detected[i].PreCropped != null || detected[i].IsCurved)
             {
                 result.Add(detected[i]);
                 continue;
