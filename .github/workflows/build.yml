@@ -42,6 +42,7 @@ jobs:
       SOLUTION_FILE_PATH: ShareX.sln
       ASSEMBLY_INFO_PATH: Directory.build.props
       FFMPEG_VERSION: "9.1"
+      SIGNING_ENABLED: ${{ secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_TENANT_ID != '' && secrets.AZURE_SUBSCRIPTION_ID != '' && vars.SIGNING_ENDPOINT != '' && vars.SIGNING_ACCOUNT_NAME != '' && vars.CERTIFICATE_PROFILE_NAME != '' }}
 
     outputs:
       APP_VERSION: ${{ env.APP_VERSION }}
@@ -129,9 +130,10 @@ jobs:
 
       - name: Azure login
         if: >-
-          (github.ref == 'refs/heads/develop' && matrix.configuration == 'Release') ||
+          env.SIGNING_ENABLED == 'true' &&
+          ((github.ref == 'refs/heads/develop' && matrix.configuration == 'Release') ||
           (startsWith(github.ref, 'refs/tags/v') &&
-          (matrix.configuration == 'Release' || matrix.configuration == 'Steam' || matrix.configuration == 'MicrosoftStore'))
+          (matrix.configuration == 'Release' || matrix.configuration == 'Steam' || matrix.configuration == 'MicrosoftStore')))
         uses: azure/login@v3
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -140,9 +142,10 @@ jobs:
 
       - name: Sign ShareX binaries
         if: >-
-          (github.ref == 'refs/heads/develop' && matrix.configuration == 'Release') ||
+          env.SIGNING_ENABLED == 'true' &&
+          ((github.ref == 'refs/heads/develop' && matrix.configuration == 'Release') ||
           (startsWith(github.ref, 'refs/tags/v') &&
-          (matrix.configuration == 'Release' || matrix.configuration == 'Steam' || matrix.configuration == 'MicrosoftStore'))
+          (matrix.configuration == 'Release' || matrix.configuration == 'Steam' || matrix.configuration == 'MicrosoftStore')))
         uses: azure/artifact-signing-action@v2
         with:
           endpoint: ${{ vars.SIGNING_ENDPOINT }}
@@ -156,6 +159,7 @@ jobs:
 
       - name: Sign Avalonia binaries
         if: >-
+          env.SIGNING_ENABLED == 'true' &&
           startsWith(github.ref, 'refs/tags/v') &&
           (matrix.configuration == 'Release' || matrix.configuration == 'Steam' || matrix.configuration == 'MicrosoftStore')
         uses: azure/artifact-signing-action@v2
@@ -170,7 +174,7 @@ jobs:
           timestamp-digest: SHA256
 
       - name: Sign Steam launcher
-        if: startsWith(github.ref, 'refs/tags/v') && matrix.configuration == 'Steam'
+        if: env.SIGNING_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v') && matrix.configuration == 'Steam'
         uses: azure/artifact-signing-action@v2
         with:
           endpoint: ${{ vars.SIGNING_ENDPOINT }}
@@ -194,6 +198,7 @@ jobs:
 
       - name: Sign setup
         if: >-
+          env.SIGNING_ENABLED == 'true' &&
           (github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/v')) &&
           matrix.configuration == 'Release'
         uses: azure/artifact-signing-action@v2
@@ -395,8 +400,11 @@ jobs:
             | Out-String
           $output = "| File | SHA256 |`r`n| --- | --- |`r`n$($checksums.Trim())"
           echo $output >> $env:GITHUB_STEP_SUMMARY
-          if ($env:GITHUB_REF.StartsWith("refs/tags/v")) {
+          if ($env:GITHUB_REF.StartsWith("refs/tags/v") -and $env:GITHUB_REPOSITORY -eq "ShareX/ShareX") {
             $output = "**Changelog:** https://getsharex.com/changelog#$env:GITHUB_REF_NAME`r`n`r`n$output"
+          }
+          if ($env:GITHUB_REPOSITORY -ne "ShareX/ShareX" -and $env:GITHUB_REF.StartsWith("refs/tags/v")) {
+            $output = "Unofficial ShareX fork release $env:APP_VERSION with OCR and translation improvements.`r`n`r`n- Expanded multilingual OCR support, including mixed-script and vertical text.`r`n- Improved translated-text layout, sizing, color handling, and placement; curved text is skipped when it cannot be fitted reliably.`r`n- Improved translation-service error handling and request-size limits.`r`n- Added background OCR model warm-up when an OCR hotkey is configured.`r`n`r`n" + $output
           }
           echo $output
           Set-Content -Path "${{ env.RELEASE_BODY_PATH }}" -Value "$output" -NoNewline
@@ -437,8 +445,8 @@ jobs:
           tag_name: ${{ github.ref_name }}
           name: ShareX ${{ env.APP_VERSION }}
           body_path: ${{ env.RELEASE_BODY_PATH }}
-          draft: true
-          prerelease: true
+          draft: false
+          prerelease: false
           files: |
             Output/ShareX-${{ env.APP_VERSION }}-setup-x64.exe
             # Output/ShareX-${{ env.APP_VERSION }}-setup-arm64.exe
