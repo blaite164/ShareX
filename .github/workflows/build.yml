@@ -394,17 +394,28 @@ jobs:
 
       - name: Create release body file
         run: |
-          $checksums = Get-ChildItem -Path "Output\" -Recurse -File
-            | Sort-Object -Property Name
-            | ForEach-Object { "| $($_.Name) | ``$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)`` |" }
-            | Out-String
-          $output = "| File | SHA256 |`r`n| --- | --- |`r`n$($checksums.Trim())"
-          echo $output >> $env:GITHUB_STEP_SUMMARY
+          if ($env:GITHUB_REPOSITORY -ne "ShareX/ShareX" -and $env:GITHUB_REF.StartsWith("refs/tags/v")) {
+            $output = @(
+              "Unofficial ShareX fork release $env:APP_VERSION with OCR and translation improvements."
+              ""
+              "- Expanded multilingual OCR support, including mixed-script and vertical text."
+              "- Improved translated-text layout, sizing, color handling, and placement; curved text is skipped when it cannot be fitted reliably."
+              "- Improved translation-service error handling and request-size limits."
+              "- Added background OCR model warm-up when an OCR hotkey is configured."
+              "- Fork binaries are unsigned; Windows may show an unknown-publisher warning."
+              ""
+              "**Full Changelog**: [v22.5.0...v22.6.0](https://github.com/blaite164/ShareX/compare/706503d26...v22.6.0)"
+            ) -join "`r`n"
+          } else {
+            $checksums = Get-ChildItem -Path "Output\" -Recurse -File
+              | Sort-Object -Property Name
+              | ForEach-Object { "| $($_.Name) | ``$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)`` |" }
+              | Out-String
+            $output = "| File | SHA256 |`r`n| --- | --- |`r`n$($checksums.Trim())"
+            echo $output >> $env:GITHUB_STEP_SUMMARY
+          }
           if ($env:GITHUB_REF.StartsWith("refs/tags/v") -and $env:GITHUB_REPOSITORY -eq "ShareX/ShareX") {
             $output = "**Changelog:** https://getsharex.com/changelog#$env:GITHUB_REF_NAME`r`n`r`n$output"
-          }
-          if ($env:GITHUB_REPOSITORY -ne "ShareX/ShareX" -and $env:GITHUB_REF.StartsWith("refs/tags/v")) {
-            $output = "Unofficial ShareX fork release $env:APP_VERSION with OCR and translation improvements.`r`n`r`n- Expanded multilingual OCR support, including mixed-script and vertical text.`r`n- Improved translated-text layout, sizing, color handling, and placement; curved text is skipped when it cannot be fitted reliably.`r`n- Improved translation-service error handling and request-size limits.`r`n- Added background OCR model warm-up when an OCR hotkey is configured.`r`n`r`n" + $output
           }
           echo $output
           Set-Content -Path "${{ env.RELEASE_BODY_PATH }}" -Value "$output" -NoNewline
