@@ -1679,7 +1679,7 @@
     <value>{0} החזיר תגובה ריקה.</value>
   </data>
   <data name="OCRWindow_Provider_unexpected_response" xml:space="preserve">
-    <value>תגובה בלתי צפויה מ-{0}.</value>
+    <value>לא ניתן לקרוא את התשובה מ-{0}. ייתכן שהשירות אינו זמין זמנית או שפורמט התשובה השתנה. נסו שוב או בחרו ספק אחר.</value>
   </data>
   <data name="OCRWindow_Refresh_models" xml:space="preserve">
     <value>רענן מודלים</value>
@@ -1716,6 +1716,18 @@
   </data>
   <data name="OCRWindow_Translate_to_0" xml:space="preserve">
     <value>תרגם ל-{0}</value>
+  </data>
+  <data name="OCRWindow_TranslationError_QuotaExceeded" xml:space="preserve">
+    <value>מכסת התרגום של {0} הסתיימה. בדקו את התוכנית של הספק או נסו שוב לאחר איפוס המכסה.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RateLimited" xml:space="preserve">
+    <value>{0} קיבל יותר מדי בקשות תרגום. המתינו מעט ונסו שוב.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RequestRejected" xml:space="preserve">
+    <value>{0} לא הצליח לעבד את הבקשה. בדקו את מפתח ה-API, החשבון, הטקסט, שפת היעד והגדרות המודל.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_ServiceUnavailable" xml:space="preserve">
+    <value>לא ניתן להתחבר אל {0}, או שהשירות אינו זמין זמנית. בדקו את חיבור האינטרנט או נסו שוב מאוחר יותר.</value>
   </data>
   <data name="OCRWindow_Translation_provider" xml:space="preserve">
     <value>ספק</value>

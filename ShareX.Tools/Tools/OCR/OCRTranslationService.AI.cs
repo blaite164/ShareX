@@ -817,14 +817,7 @@ public static partial class OCRTranslationService
         }
 
         extracted = RedactSecrets(extracted.Trim(), apiKey);
-        if (string.IsNullOrEmpty(extracted))
-        {
-            return $"{providerTitle} API error ({code}).";
-        }
-
-        return extracted.Length > 220
-            ? $"{providerTitle} ({code}): {extracted[..220]}..."
-            : $"{providerTitle} ({code}): {extracted}";
+        return FormatProviderStatusError(providerTitle, code, extracted);
     }
 
     private static string CleanAIOutput(string text)

@@ -6065,5 +6065,9 @@ namespace ShareX.Tools.Localization {
         public static string OCRWindow_No_image_loaded => ResourceManager.GetString("OCRWindow_No_image_loaded", resourceCulture);
         public static string OCRWindow_Provider_empty_response => ResourceManager.GetString("OCRWindow_Provider_empty_response", resourceCulture);
         public static string OCRWindow_Provider_unexpected_response => ResourceManager.GetString("OCRWindow_Provider_unexpected_response", resourceCulture);
+        public static string OCRWindow_TranslationError_QuotaExceeded => ResourceManager.GetString("OCRWindow_TranslationError_QuotaExceeded", resourceCulture);
+        public static string OCRWindow_TranslationError_RateLimited => ResourceManager.GetString("OCRWindow_TranslationError_RateLimited", resourceCulture);
+        public static string OCRWindow_TranslationError_RequestRejected => ResourceManager.GetString("OCRWindow_TranslationError_RequestRejected", resourceCulture);
+        public static string OCRWindow_TranslationError_ServiceUnavailable => ResourceManager.GetString("OCRWindow_TranslationError_ServiceUnavailable", resourceCulture);
     }
 }

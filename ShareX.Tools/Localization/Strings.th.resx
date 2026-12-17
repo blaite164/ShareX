@@ -1679,7 +1679,7 @@
     <value>{0} ส่งคืนการตอบกลับที่ว่างเปล่า</value>
   </data>
   <data name="OCRWindow_Provider_unexpected_response" xml:space="preserve">
-    <value>การตอบกลับที่ไม่คาดคิดจาก {0}</value>
+    <value>ไม่สามารถอ่านคำตอบจาก {0} ได้ บริการอาจไม่พร้อมใช้งานชั่วคราวหรือรูปแบบคำตอบอาจเปลี่ยนไป โปรดลองอีกครั้งหรือเลือกผู้ให้บริการรายอื่น</value>
   </data>
   <data name="OCRWindow_Refresh_models" xml:space="preserve">
     <value>รีเฟรชโมเดล</value>
@@ -1716,6 +1716,18 @@
   </data>
   <data name="OCRWindow_Translate_to_0" xml:space="preserve">
     <value>แปลเป็น {0}</value>
+  </data>
+  <data name="OCRWindow_TranslationError_QuotaExceeded" xml:space="preserve">
+    <value>ถึงขีดจำกัดการแปลของ {0} แล้ว โปรดตรวจสอบแพ็กเกจของผู้ให้บริการ หรือลองอีกครั้งเมื่อมีการรีเซ็ตขีดจำกัด</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RateLimited" xml:space="preserve">
+    <value>{0} ได้รับคำขอแปลมากเกินไป โปรดรอสักครู่แล้วลองอีกครั้ง</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RequestRejected" xml:space="preserve">
+    <value>{0} ไม่สามารถประมวลผลคำขอนี้ได้ โปรดตรวจสอบคีย์ API บัญชี ข้อความ ภาษาเป้าหมาย และการตั้งค่าโมเดล</value>
+  </data>
+  <data name="OCRWindow_TranslationError_ServiceUnavailable" xml:space="preserve">
+    <value>{0} ไม่สามารถเชื่อมต่อได้ หรือบริการไม่พร้อมใช้งานชั่วคราว โปรดตรวจสอบการเชื่อมต่ออินเทอร์เน็ตหรือลองอีกครั้งภายหลัง</value>
   </data>
   <data name="OCRWindow_Translation_provider" xml:space="preserve">
     <value>ผู้ให้บริการ</value>

@@ -1679,7 +1679,7 @@ Ruta del archivo: {0}</value>
     <value>{0} devolvió una respuesta vacía.</value>
   </data>
   <data name="OCRWindow_Provider_unexpected_response" xml:space="preserve">
-    <value>Respuesta inesperada de {0}.</value>
+    <value>No se pudo leer la respuesta de {0}. Es posible que el servicio no esté disponible temporalmente o que haya cambiado el formato de respuesta. Inténtalo de nuevo o elige otro proveedor.</value>
   </data>
   <data name="OCRWindow_Refresh_models" xml:space="preserve">
     <value>Actualizar modelos</value>
@@ -1716,6 +1716,18 @@ Ruta del archivo: {0}</value>
   </data>
   <data name="OCRWindow_Translate_to_0" xml:space="preserve">
     <value>Traducir a {0}</value>
+  </data>
+  <data name="OCRWindow_TranslationError_QuotaExceeded" xml:space="preserve">
+    <value>Se alcanzó el límite de traducción de {0}. Revisa el plan del proveedor o vuelve a intentarlo cuando se restablezca el límite.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RateLimited" xml:space="preserve">
+    <value>{0} recibió demasiadas solicitudes de traducción. Revisa e inténtalo de nuevo en un momento.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RequestRejected" xml:space="preserve">
+    <value>{0} no pudo procesar esta solicitud. Revisa la clave de API, la cuenta, el texto, el idioma de destino y la configuración del modelo.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_ServiceUnavailable" xml:space="preserve">
+    <value>No se pudo conectar con {0} o el servicio no está disponible temporalmente. Revisa tu conexión a Internet o inténtalo más tarde.</value>
   </data>
   <data name="OCRWindow_Translation_provider" xml:space="preserve">
     <value>Proveedor</value>

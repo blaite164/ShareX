@@ -1679,7 +1679,7 @@ Bestandspad: {0}</value>
     <value>{0} heeft een leeg antwoord geretourneerd.</value>
   </data>
   <data name="OCRWindow_Provider_unexpected_response" xml:space="preserve">
-    <value>Onverwacht antwoord van {0}.</value>
+    <value>Het antwoord van {0} kon niet worden gelezen. De service is mogelijk tijdelijk niet beschikbaar of het antwoordformaat is gewijzigd. Probeer het opnieuw of kies een andere aanbieder.</value>
   </data>
   <data name="OCRWindow_Refresh_models" xml:space="preserve">
     <value>Modellen vernieuwen</value>
@@ -1716,6 +1716,18 @@ Bestandspad: {0}</value>
   </data>
   <data name="OCRWindow_Translate_to_0" xml:space="preserve">
     <value>Vertalen naar {0}</value>
+  </data>
+  <data name="OCRWindow_TranslationError_QuotaExceeded" xml:space="preserve">
+    <value>De vertaallimiet van {0} is bereikt. Controleer het abonnement van de aanbieder of probeer het opnieuw nadat de limiet is gereset.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RateLimited" xml:space="preserve">
+    <value>{0} heeft te veel vertaalverzoeken ontvangen. Wacht even en probeer het opnieuw.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RequestRejected" xml:space="preserve">
+    <value>{0} kon dit verzoek niet verwerken. Controleer de API-sleutel, het account, de tekst, de doeltaal en de modelinstellingen.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_ServiceUnavailable" xml:space="preserve">
+    <value>{0} is niet bereikbaar of de service is tijdelijk niet beschikbaar. Controleer je internetverbinding of probeer het later opnieuw.</value>
   </data>
   <data name="OCRWindow_Translation_provider" xml:space="preserve">
     <value>Aanbieder</value>

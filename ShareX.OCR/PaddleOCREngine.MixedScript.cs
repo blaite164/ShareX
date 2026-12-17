@@ -310,15 +310,44 @@ public sealed partial class PaddleOCREngine
 
                     bool cyrillicDominant = TextPostProcessor.CountUniqueCyrillic(tt.CoreToken) >
                         TextPostProcessor.CountUniqueLatin(tt.CoreToken);
-                    if (!cyrillicDominant && latCand is { Score: >= 0.88f } lc)
+                    if (latCand is { Score: >= 0.88f } lc)
                     {
                         string lcTrim = lc.Text.Trim();
-                        string lcCore = TrimOuterPunct(lcTrim);
-                        if (lcCore.Length > 0 &&
+                        string lcCore = TrimOuterPunct(lcTrim).Trim();
+                        float latinScore = lc.Score;
+
+                        // Nearby glyphs can contaminate a short mixed-script crop. Retry with less padding when
+                        // the first Latin pass already found a diacritic but the neighboring ink lowered its score.
+                        if (cyrillicDominant && latinScore < 0.95f && TextPostProcessor.HasLatinDiacritic(lcCore) && tt.Crop.Width > 16)
+                        {
+                            int trimPx = Math.Clamp(tt.Crop.Height / 10, 2, 4);
+                            using SKBitmap tightCrop = ImageTensor.CropHorizontal(tt.Crop, trimPx, tt.Crop.Width - trimPx);
+                            RecognizedLine tightLatin = latinRecognizer!.RecognizeCrops([tightCrop])[0];
+                            string tightTrim = tightLatin.Text.Trim();
+                            string tightCore = TrimOuterPunct(tightTrim).Trim();
+
+                            if (tightLatin.Score > latinScore && TextPostProcessor.HasLatinDiacritic(tightCore))
+                            {
+                                lcTrim = tightTrim;
+                                lcCore = tightCore;
+                                latinScore = tightLatin.Score;
+                            }
+                        }
+
+                        // A short Latin word inside a Cyrillic line can be mostly mistaken for Cyrillic, so normally
+                        // keep the Cyrillic reading. A very confident Latin result with a real diacritic is strong
+                        // evidence for transliteration (for example, "al-luġa") rather than a homoglyph correction.
+                        bool strongLatinDiacritic = latinScore >= 0.95f &&
+                            TextPostProcessor.HasLatinDiacritic(lcCore) &&
+                            Math.Abs(lcCore.Length - tt.CoreToken.Length) <= Math.Max(2, tt.CoreToken.Length / 2);
+
+                        if ((!cyrillicDominant || strongLatinDiacritic) &&
+                            lcCore.Length > 0 &&
                             !TextPostProcessor.HasCyrillic(lcCore) &&
                             !TextPostProcessor.HasCorruptedLatinToken(lcCore))
                         {
-                            AddReplacement(byLine, tt.LineIndex, new TextReplacement(tt.Start, tt.End, PreserveOuterPunct(tt.RawToken, lcTrim)));
+                            string replacement = strongLatinDiacritic ? lcCore : lcTrim;
+                            AddReplacement(byLine, tt.LineIndex, new TextReplacement(tt.Start, tt.End, PreserveOuterPunct(tt.RawToken, replacement)));
                         }
                     }
                 }

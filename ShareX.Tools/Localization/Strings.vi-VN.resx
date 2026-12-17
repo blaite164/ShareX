@@ -1679,7 +1679,7 @@
     <value>{0} đã trả về phản hồi trống.</value>
   </data>
   <data name="OCRWindow_Provider_unexpected_response" xml:space="preserve">
-    <value>Phản hồi không mong đợi từ {0}.</value>
+    <value>Không thể đọc phản hồi từ {0}. Dịch vụ có thể tạm thời không khả dụng hoặc định dạng phản hồi đã thay đổi. Hãy thử lại hoặc chọn nhà cung cấp khác.</value>
   </data>
   <data name="OCRWindow_Refresh_models" xml:space="preserve">
     <value>Làm mới mô hình</value>
@@ -1716,6 +1716,18 @@
   </data>
   <data name="OCRWindow_Translate_to_0" xml:space="preserve">
     <value>Dịch sang {0}</value>
+  </data>
+  <data name="OCRWindow_TranslationError_QuotaExceeded" xml:space="preserve">
+    <value>Đã đạt giới hạn dịch của {0}. Hãy kiểm tra gói dịch vụ hoặc thử lại sau khi giới hạn được đặt lại.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RateLimited" xml:space="preserve">
+    <value>{0} đã nhận quá nhiều yêu cầu dịch. Hãy đợi một chút rồi thử lại.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RequestRejected" xml:space="preserve">
+    <value>{0} không thể xử lý yêu cầu này. Hãy kiểm tra khóa API, tài khoản, văn bản, ngôn ngữ đích và cài đặt mô hình.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_ServiceUnavailable" xml:space="preserve">
+    <value>Không thể kết nối với {0} hoặc dịch vụ tạm thời không khả dụng. Hãy kiểm tra kết nối Internet hoặc thử lại sau.</value>
   </data>
   <data name="OCRWindow_Translation_provider" xml:space="preserve">
     <value>Nhà cung cấp</value>

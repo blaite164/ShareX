@@ -1679,7 +1679,7 @@ Jalur file: {0}</value>
     <value>{0} mengembalikan respons kosong.</value>
   </data>
   <data name="OCRWindow_Provider_unexpected_response" xml:space="preserve">
-    <value>Respons tidak terduga dari {0}.</value>
+    <value>Respons dari {0} tidak dapat dibaca. Layanan mungkin sedang tidak tersedia atau format respons telah berubah. Coba lagi atau pilih penyedia lain.</value>
   </data>
   <data name="OCRWindow_Refresh_models" xml:space="preserve">
     <value>Segarkan model</value>
@@ -1716,6 +1716,18 @@ Jalur file: {0}</value>
   </data>
   <data name="OCRWindow_Translate_to_0" xml:space="preserve">
     <value>Terjemahkan ke {0}</value>
+  </data>
+  <data name="OCRWindow_TranslationError_QuotaExceeded" xml:space="preserve">
+    <value>Batas terjemahan {0} telah tercapai. Periksa paket penyedia atau coba lagi setelah batas diatur ulang.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RateLimited" xml:space="preserve">
+    <value>{0} menerima terlalu banyak permintaan terjemahan. Tunggu sebentar, lalu coba lagi.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RequestRejected" xml:space="preserve">
+    <value>{0} tidak dapat memproses permintaan ini. Periksa kunci API, akun, teks, bahasa tujuan, dan pengaturan model.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_ServiceUnavailable" xml:space="preserve">
+    <value>{0} tidak dapat dijangkau atau layanan sedang tidak tersedia. Periksa koneksi internet atau coba lagi nanti.</value>
   </data>
   <data name="OCRWindow_Translation_provider" xml:space="preserve">
     <value>Penyedia</value>

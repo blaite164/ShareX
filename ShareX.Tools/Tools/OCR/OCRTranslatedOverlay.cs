@@ -51,7 +51,9 @@ public sealed record OCRTranslatedOverlay(
     SKPoint? BackgroundGradientEnd = null,
     bool SkipOverlay = false,
     float RotationAngle = 0f,
-    IReadOnlyList<SKPoint[]>? SelectionPolygons = null);
+    IReadOnlyList<SKPoint[]>? SelectionPolygons = null,
+    bool IsVerticalText = false,
+    bool RotateImage = false);
 
 internal sealed record OCRTranslationBlock(
     SKRect Bounds,
@@ -74,10 +76,16 @@ internal sealed record OCRTranslationBlock(
     SKPoint? BackgroundGradientEnd = null,
     bool SkipOverlay = false,
     float RotationAngle = 0f,
-    IReadOnlyList<SKPoint[]>? SelectionPolygons = null);
+    IReadOnlyList<SKPoint[]>? SelectionPolygons = null,
+    bool IsVerticalText = false,
+    bool RotateImage = false);
 
 internal static class OCRTranslationOverlayBuilder
 {
+    // Preserve the sampled source color unless it is almost indistinguishable from the background.
+    private const double MinimumVisibleContrastRatio = 1.25;
+    private const int MaximumNearColorDistanceSquared = 32 * 32;
+
     private readonly record struct BackgroundPixelSample(Color Color, double TextureVariance);
 
     private readonly record struct TextRegionAxis(SKPoint Start, SKPoint End, SKPoint Normal, float HalfThickness);
@@ -93,6 +101,8 @@ internal static class OCRTranslationOverlayBuilder
         public bool SameRow;
         public bool IsMultiColumnRow;
         public bool IsVerticalSource;
+        public bool IsVerticalText;
+        public bool RotateImage;
         public Color Background;
         public Color Foreground;
         public float InkDensity;
@@ -118,12 +128,14 @@ internal static class OCRTranslationOverlayBuilder
         }
 
         bool isRtlTarget = IsRightToLeftLanguage(targetLanguage);
+        bool isVerticalWritingTarget = IsVerticalWritingLanguage(targetLanguage);
         float imageWidth = sourceBitmap?.Width > 0
             ? sourceBitmap.Width
             : result.Regions.Max(r => r.Bounds.Right) + 16f;
 
         int verticalCount = result.Lines.Count(line => line.Bounds.Height > line.Bounds.Width * 1.5f && line.Text.Length >= 2);
         bool isVertical = verticalCount * 2 >= result.Lines.Count;
+        bool rotateImage = isVertical && !isVerticalWritingTarget;
 
         List<(SKRect Bounds, string Text, float FontSize, bool StartsParagraph, bool SameRow, bool MultiCol)> rawBlocks =
             isVertical ? BuildVerticalRawBlocks(result) : BuildHorizontalRawBlocks(result, sourceBitmap);
@@ -167,6 +179,8 @@ internal static class OCRTranslationOverlayBuilder
                 SameRow = cur.SameRow,
                 IsMultiColumnRow = cur.MultiCol,
                 IsVerticalSource = isVertical,
+                IsVerticalText = isVertical && isVerticalWritingTarget,
+                RotateImage = rotateImage,
                 Background = curBg,
                 Foreground = curFg,
                 InkDensity = inkDensity,
@@ -176,7 +190,7 @@ internal static class OCRTranslationOverlayBuilder
                 BackgroundGradientStart = useRegionGradient ? gradientStart : null,
                 BackgroundGradientEnd = useRegionGradient ? gradientEnd : null,
                 SkipOverlay = sourceRegions.Any(region => region.IsCurved),
-                RotationAngle = GetTextRotationAngle(sourceRegions),
+                RotationAngle = isVertical ? 0f : GetTextRotationAngle(sourceRegions),
                 SelectionPolygons = sourceRegions.Select(region => region.Points).ToArray(),
                 LineBounds = [cur.Bounds]
             });
@@ -209,11 +223,10 @@ internal static class OCRTranslationOverlayBuilder
         {
             MutableBlock b = overlayBlocks[i];
             (float safeLeft, float safeRight) = ComputeSafeHorizontalRange(overlayBlocks, i, imageWidth);
-            bool isSingleLine = !b.IsVerticalSource && b.LineBounds.Count == 1;
+            bool isSingleLine = (!b.IsVerticalSource || b.RotateImage) && b.LineBounds.Count == 1;
             bool isBold = (sizes.Count >= 3 && b.FontSize >= medianFontSize * 1.18f &&
                 HasBoldGlyphStrokes(b.Text, b.InkDensity, b.Bounds.Height)) ||
-                IsVisuallyBold(b, overlayBlocks) ||
-                (IsChromaticEmphasis(b.Foreground) && b.InkDensity >= 0.12f);
+                IsVisuallyBold(b, overlayBlocks);
 
             finalBlocks.Add(new OCRTranslationBlock(
                 b.Bounds,
@@ -236,7 +249,9 @@ internal static class OCRTranslationOverlayBuilder
                 b.BackgroundGradientEnd,
                 b.SkipOverlay,
                 b.RotationAngle,
-                b.SelectionPolygons));
+                b.SelectionPolygons,
+                b.IsVerticalText,
+                b.RotateImage));
         }
 
         return finalBlocks;
@@ -305,13 +320,6 @@ internal static class OCRTranslationOverlayBuilder
         }
 
         return HasBoldGlyphStrokes(block.Text, block.InkDensity, block.Bounds.Height);
-    }
-
-    private static bool IsChromaticEmphasis(Color color)
-    {
-        int maximum = Math.Max(color.R, Math.Max(color.G, color.B));
-        int minimum = Math.Min(color.R, Math.Min(color.G, color.B));
-        return maximum - minimum >= 32;
     }
 
     private static void NormalizeAdjacentLineFontSizes(List<MutableBlock> blocks)
@@ -908,18 +916,58 @@ internal static class OCRTranslationOverlayBuilder
         return norm is "ar" or "he" or "fa" or "ur" or "yi" or "ps";
     }
 
+    public static bool IsVerticalWritingLanguage(string? code)
+    {
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            return false;
+        }
+
+        string language = code.Trim().Split('-', '_')[0].ToLowerInvariant();
+        return language is "ja" or "zh";
+    }
+
+    public static float GetTranslationFontScale(string sourceText, string translatedText)
+    {
+        float sourceFullHeightRatio = GetFullHeightGlyphRatio(sourceText);
+        float translatedFullHeightRatio = GetFullHeightGlyphRatio(translatedText);
+
+        // Full-height CJK glyphs occupy more of their em square than alphabetic glyphs.
+        // Shrink cross-script replacements regardless of whether the source was vertical.
+        return sourceFullHeightRatio >= 0.5f && translatedFullHeightRatio < 0.5f ? 0.75f : 1f;
+    }
+
+    private static float GetFullHeightGlyphRatio(string text)
+    {
+        int glyphCount = 0;
+        int fullHeightGlyphCount = 0;
+        foreach (Rune rune in text.EnumerateRunes())
+        {
+            if (!Rune.IsLetterOrDigit(rune))
+            {
+                continue;
+            }
+
+            glyphCount++;
+            if (IsFullHeightGlyph(rune.Value))
+            {
+                fullHeightGlyphCount++;
+            }
+        }
+
+        return glyphCount > 0 ? fullHeightGlyphCount / (float)glyphCount : 0f;
+    }
+
     private static List<(SKRect Bounds, string Text, float FontSize, bool StartsParagraph, bool SameRow, bool MultiCol)> BuildVerticalRawBlocks(OCRResult result)
     {
         List<(SKRect, string, float, bool, bool, bool)> blocks = new(result.Lines.Count);
         foreach (OCRTextLine line in result.Lines)
         {
-            // Keep every OCR line as a separate translation segment. Merging adjacent rows can erase
-            // line breaks and move translated text into the wrong overlay region.
+            // Keep each OCR column as its own translation segment so it stays aligned after page rotation.
             blocks.Add((line.Bounds, line.Text, Math.Max(1f, line.Height * 0.72f), line.StartsParagraph, false, false));
         }
         return blocks;
     }
-
     private static List<(SKRect Bounds, string Text, float FontSize, bool StartsParagraph, bool SameRow, bool MultiCol)> MergeWrappedRows(
         List<(SKRect Bounds, string Text, float FontSize, bool StartsParagraph, bool SameRow, bool MultiCol)> rows)
     {
@@ -980,7 +1028,8 @@ internal static class OCRTranslationOverlayBuilder
                 ];
 
             regionsPerLine.Add(lineRegions);
-            lineHeights.Add(EstimateVisualLineHeight(line.Bounds, line.Text));
+            lineHeights.Add(EstimateVisualLineHeight(line.Bounds, line.Text,
+                line.Regions?.Any(region => region.IsCurved) == true));
         }
 
         float medianH = lineHeights.Count > 0 ? MedianFloat(lineHeights) : 16f;
@@ -1063,10 +1112,10 @@ internal static class OCRTranslationOverlayBuilder
         return blocks;
     }
 
-    private static float EstimateVisualLineHeight(SKRect bounds, string text)
+    private static float EstimateVisualLineHeight(SKRect bounds, string text, bool isCurved)
     {
         float detectedHeight = Math.Max(1f, bounds.Height);
-        if (text.Length < 8 || bounds.Width < detectedHeight * 1.3f || detectedHeight < bounds.Width * 0.28f)
+        if (!isCurved || text.Length < 8 || bounds.Width < detectedHeight * 1.3f || detectedHeight < bounds.Width * 0.28f)
         {
             return detectedHeight;
         }
@@ -1856,28 +1905,27 @@ internal static class OCRTranslationOverlayBuilder
                 ? Color.FromRgb((byte)(dominant.Red / dominant.Count), (byte)(dominant.Green / dominant.Count), (byte)(dominant.Blue / dominant.Count))
                 : BestContrastForeground(bg);
 
-            // Outlined subtitles on darker frames often have a white fill and a dark stroke.
-            // Only apply this correction when white is clearly distinct from the sampled
-            // background; otherwise near-white background/antialiasing pixels can outvote
-            // actual dark text on a light page.
-            if (RelativeLuminance(fg) < 0.5 && RelativeLuminance(bg) < 0.85)
-            {
-                var lightFill = fgSamples
-                    .Where(sample => sample.Color.Red >= 220 && sample.Color.Green >= 220 && sample.Color.Blue >= 220 && sample.Dist >= 45 * 45)
-                    .GroupBy(sample => ((sample.Color.Red >> 4) << 8) | ((sample.Color.Green >> 4) << 4) | (sample.Color.Blue >> 4))
-                    .Select(group => new
-                    {
-                        Count = group.Count(),
-                        Red = group.Average(sample => sample.Color.Red),
-                        Green = group.Average(sample => sample.Color.Green),
-                        Blue = group.Average(sample => sample.Color.Blue)
-                    })
-                    .OrderByDescending(group => group.Count)
-                    .FirstOrDefault();
-
-                if (lightFill is { Count: >= 3 })
+            // Outlined text often has a light fill and a dark stroke. Detect the fill even
+            // when it already won the dominant-color vote, so contrast correction does not
+            // later replace it with dark text.
+            var lightFill = fgSamples
+                .Where(sample => sample.Color.Red >= 220 && sample.Color.Green >= 220 && sample.Color.Blue >= 220 && sample.Dist >= 45 * 45)
+                .GroupBy(sample => ((sample.Color.Red >> 4) << 8) | ((sample.Color.Green >> 4) << 4) | (sample.Color.Blue >> 4))
+                .Select(group => new
                 {
-                    fg = Color.FromRgb((byte)lightFill.Red, (byte)lightFill.Green, (byte)lightFill.Blue);
+                    Count = group.Count(),
+                    Red = group.Average(sample => sample.Color.Red),
+                    Green = group.Average(sample => sample.Color.Green),
+                    Blue = group.Average(sample => sample.Color.Blue)
+                })
+                .OrderByDescending(group => group.Count)
+                .FirstOrDefault();
+
+            if (lightFill is { Count: >= 3 } detectedLightFill)
+            {
+                if (RelativeLuminance(fg) < 0.5 && RelativeLuminance(bg) < 0.85)
+                {
+                    fg = Color.FromRgb((byte)detectedLightFill.Red, (byte)detectedLightFill.Green, (byte)detectedLightFill.Blue);
                 }
             }
 
@@ -1924,22 +1972,21 @@ internal static class OCRTranslationOverlayBuilder
         IReadOnlyList<Color>? regionBackgroundSamples,
         IReadOnlyList<Color>? displayBackgroundSamples)
     {
-        const double minimumContrastRatio = 3.0;
         bool hasRegionSamples = regionBackgroundSamples is { Count: > 0 };
         bool hasDisplaySamples = displayBackgroundSamples is { Count: > 0 };
         bool needsCorrection = false;
         if (hasRegionSamples)
         {
-            needsCorrection |= HasSustainedLowContrast(foreground, regionBackgroundSamples!);
+            needsCorrection |= HasSustainedLowVisibility(foreground, regionBackgroundSamples!);
         }
         if (hasDisplaySamples)
         {
-            needsCorrection |= HasSustainedLowContrast(foreground, displayBackgroundSamples!);
+            needsCorrection |= HasSustainedLowVisibility(foreground, displayBackgroundSamples!);
         }
         if (!hasRegionSamples && !hasDisplaySamples)
         {
             // SampleColors derives this representative from many pixels around the text.
-            needsCorrection = ContrastRatio(foreground, background) < minimumContrastRatio;
+            needsCorrection = IsBarelyVisible(foreground, background);
         }
 
         if (!needsCorrection)
@@ -1960,47 +2007,52 @@ internal static class OCRTranslationOverlayBuilder
         bool fallbackStillFails = false;
         if (hasRegionSamples)
         {
-            fallbackStillFails |= HasSustainedLowContrast(fallback, regionBackgroundSamples!);
+            fallbackStillFails |= HasSustainedLowVisibility(fallback, regionBackgroundSamples!);
         }
         if (hasDisplaySamples)
         {
-            fallbackStillFails |= HasSustainedLowContrast(fallback, displayBackgroundSamples!);
+            fallbackStillFails |= HasSustainedLowVisibility(fallback, displayBackgroundSamples!);
         }
         if (!hasRegionSamples && !hasDisplaySamples)
         {
-            fallbackStillFails = ContrastRatio(fallback, background) < minimumContrastRatio;
+            fallbackStillFails = IsBarelyVisible(fallback, background);
         }
 
         return (fallback, fallbackStillFails);
     }
 
-    private static bool HasSustainedLowContrast(Color foreground, IReadOnlyList<Color> backgrounds)
+    private static bool HasSustainedLowVisibility(Color foreground, IReadOnlyList<Color> backgrounds)
     {
         if (backgrounds.Count == 0)
         {
             return false;
         }
 
-        int minimumLowContrastSamples = Math.Max(3, (int)Math.Ceiling(backgrounds.Count * 0.2));
-        int lowContrastSamples = 0;
-        int longestLowContrastRun = 0;
-        int currentLowContrastRun = 0;
+        int minimumNearColorSamples = Math.Max(3, (int)Math.Ceiling(backgrounds.Count * 0.8));
+        int minimumNearColorRun = Math.Max(3, (int)Math.Ceiling(backgrounds.Count * 0.6));
+        int nearColorSamples = 0;
+        int longestNearColorRun = 0;
+        int currentNearColorRun = 0;
         foreach (Color background in backgrounds)
         {
-            if (ContrastRatio(foreground, background) < 3.0)
+            if (IsBarelyVisible(foreground, background))
             {
-                lowContrastSamples++;
-                currentLowContrastRun++;
-                longestLowContrastRun = Math.Max(longestLowContrastRun, currentLowContrastRun);
+                nearColorSamples++;
+                currentNearColorRun++;
+                longestNearColorRun = Math.Max(longestNearColorRun, currentNearColorRun);
             }
             else
             {
-                currentLowContrastRun = 0;
+                currentNearColorRun = 0;
             }
         }
 
-        return lowContrastSamples >= minimumLowContrastSamples && longestLowContrastRun >= 3;
+        return nearColorSamples >= minimumNearColorSamples && longestNearColorRun >= minimumNearColorRun;
     }
+
+    private static bool IsBarelyVisible(Color foreground, Color background) =>
+        ContrastRatio(foreground, background) < MinimumVisibleContrastRatio &&
+        ColorDistanceSquared(foreground, background) <= MaximumNearColorDistanceSquared;
 
     private static double GetLowerPercentileContrast(Color foreground, IReadOnlyList<Color> backgrounds)
     {

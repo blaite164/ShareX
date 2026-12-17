@@ -25,8 +25,10 @@
 
 using ShareX.HelpersLib;
 using System.Globalization;
+using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Text.Json;
 
 namespace ShareX.Tools;
 
@@ -233,6 +235,75 @@ public static partial class OCRTranslationService
         }
 
         return output;
+    }
+
+    public static string FormatTranslationError(Exception exception, OCRTranslationRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        ArgumentNullException.ThrowIfNull(request);
+
+        string providerTitle = GetTranslationProviderTitle(request);
+
+        if (exception is HttpRequestException httpException)
+        {
+            if (httpException.StatusCode is HttpStatusCode statusCode)
+            {
+                return FormatProviderStatusError(providerTitle, (int)statusCode);
+            }
+
+            return string.Format(Localization.Strings.OCRWindow_TranslationError_ServiceUnavailable, providerTitle);
+        }
+
+        if (exception is TimeoutException or TaskCanceledException)
+        {
+            return string.Format(Localization.Strings.OCRWindow_TranslationError_ServiceUnavailable, providerTitle);
+        }
+
+        if (exception is JsonException)
+        {
+            return string.Format(Localization.Strings.OCRWindow_Provider_unexpected_response, providerTitle);
+        }
+
+        // Provider-specific validation and response errors are already localized at their source.
+        return exception.Message;
+    }
+
+    private static string GetTranslationProviderTitle(OCRTranslationRequest request)
+    {
+        if (request.Provider == OCRTranslationProvider.AI)
+        {
+            return GetAIProviderDisplayName(request.AIProvider);
+        }
+
+        return request.Provider switch
+        {
+            OCRTranslationProvider.Google => "Google Translate",
+            OCRTranslationProvider.Bing => "Bing Translator",
+            OCRTranslationProvider.Yandex => "Yandex Translate",
+            OCRTranslationProvider.MyMemory => "MyMemory",
+            OCRTranslationProvider.DeepL => "DeepL",
+            _ => "Translation provider"
+        };
+    }
+
+    private static string FormatProviderStatusError(string providerTitle, int statusCode, string? providerDetail = null)
+    {
+        string message = statusCode switch
+        {
+            402 or 456 => string.Format(Localization.Strings.OCRWindow_TranslationError_QuotaExceeded, providerTitle),
+            429 => string.Format(Localization.Strings.OCRWindow_TranslationError_RateLimited, providerTitle),
+            400 or 401 or 403 or 404 or 409 or 413 or 414 or 422 => string.Format(Localization.Strings.OCRWindow_TranslationError_RequestRejected, providerTitle),
+            408 or >= 500 => string.Format(Localization.Strings.OCRWindow_TranslationError_ServiceUnavailable, providerTitle),
+            _ => string.Format(Localization.Strings.OCRWindow_Provider_unexpected_response, providerTitle)
+        };
+
+        string detail = (providerDetail ?? string.Empty).Trim();
+        if (detail.Length > 220)
+        {
+            detail = detail[..220] + "…";
+        }
+
+        return string.IsNullOrWhiteSpace(detail) ? message : $"{message}\n\n{detail}";
     }
 
     // Translate related OCR rows together so providers can resolve phrases split across visual lines,

@@ -35,6 +35,7 @@ namespace ShareX.Tools;
 public static partial class OCRTranslationService
 {
     private const string BingDelimiter = "<<<SX_SEG>>>";
+    private const int MyMemoryMaxQueryBytes = 450;
 
     private sealed record BingSession(string IG, string IID, string Key, string Token, DateTimeOffset ExpiresAt);
 
@@ -94,6 +95,10 @@ public static partial class OCRTranslationService
             return await TranslateGoogleClients5Async(chunk, targetLanguage, cancellationToken);
         }
         catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
         {
             throw;
         }
@@ -253,6 +258,8 @@ public static partial class OCRTranslationService
 
     private static async Task<string> TranslateBingSingleAsync(string text, string bingLang, CancellationToken cancellationToken)
     {
+        HttpStatusCode? lastStatusCode = null;
+
         for (int attempt = 0; attempt < 2; attempt++)
         {
             BingSession session = await GetBingSessionAsync(forceRefresh: attempt > 0, cancellationToken);
@@ -269,6 +276,12 @@ public static partial class OCRTranslationService
 
             using HttpResponseMessage resp = await client.SendAsync(req, cancellationToken);
             string payload = await resp.Content.ReadAsStringAsync(cancellationToken);
+            lastStatusCode = resp.StatusCode;
+
+            if (resp.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                break;
+            }
 
             if (resp.IsSuccessStatusCode && !string.IsNullOrWhiteSpace(payload) && payload.TrimStart().StartsWith('['))
             {
@@ -285,6 +298,11 @@ public static partial class OCRTranslationService
                     }
                 }
             }
+        }
+
+        if (lastStatusCode is HttpStatusCode statusCode && ((int)statusCode < 200 || (int)statusCode >= 300))
+        {
+            throw new InvalidOperationException(FormatProviderStatusError("Bing Translator", (int)statusCode));
         }
 
         throw new InvalidOperationException(string.Format(Localization.Strings.OCRWindow_Provider_unexpected_response, "Bing Translator"));
@@ -422,34 +440,22 @@ public static partial class OCRTranslationService
             try
             {
                 string text = texts[idx];
-                if (text.Length <= 450)
+                if (Encoding.UTF8.GetByteCount(text) <= MyMemoryMaxQueryBytes)
                 {
                     results[idx] = await TranslateMyMemorySingleAsync(text, mmLang, cancellationToken);
                     return;
                 }
 
-                // MyMemory enforces a 500-character query limit, so long blocks are split on sentence/space boundaries.
+                // MyMemory limits q to 500 UTF-8 bytes, not 500 characters. Leave some room below the limit.
                 StringBuilder combined = new();
-                int offset = 0;
-                while (offset < text.Length)
+                foreach (string chunk in SplitMyMemoryText(text))
                 {
-                    int len = Math.Min(450, text.Length - offset);
-                    if (offset + len < text.Length)
-                    {
-                        int splitAt = text.LastIndexOfAny(['\n', ' ', '。', '.'], offset + len - 1, Math.Min(len, 120));
-                        if (splitAt > offset)
-                        {
-                            len = splitAt - offset + 1;
-                        }
-                    }
-
-                    string part = await TranslateMyMemorySingleAsync(text.Substring(offset, len), mmLang, cancellationToken);
+                    string part = await TranslateMyMemorySingleAsync(chunk, mmLang, cancellationToken);
                     if (combined.Length > 0 && !char.IsWhiteSpace(combined[^1]) && part.Length > 0 && !char.IsWhiteSpace(part[0]))
                     {
                         combined.Append(' ');
                     }
                     combined.Append(part);
-                    offset += len;
                 }
                 results[idx] = combined.ToString();
             }
@@ -461,6 +467,47 @@ public static partial class OCRTranslationService
 
         await Task.WhenAll(Enumerable.Range(0, texts.Count).Select(TranslateOneAsync));
         return results;
+    }
+
+    private static IReadOnlyList<string> SplitMyMemoryText(string text)
+    {
+        List<string> chunks = [];
+        int offset = 0;
+
+        while (offset < text.Length)
+        {
+            int end = offset;
+            int byteCount = 0;
+
+            while (end < text.Length)
+            {
+                int charCount = char.IsHighSurrogate(text[end]) && end + 1 < text.Length && char.IsLowSurrogate(text[end + 1]) ? 2 : 1;
+                int nextBytes = Encoding.UTF8.GetByteCount(text.AsSpan(end, charCount));
+                if (byteCount + nextBytes > MyMemoryMaxQueryBytes)
+                {
+                    break;
+                }
+
+                byteCount += nextBytes;
+                end += charCount;
+            }
+
+            if (end < text.Length)
+            {
+                int searchStart = Math.Max(offset, end - 120);
+                int separatorIndex = text.LastIndexOfAny(['\n', ' ', '。', '.', '!', '?', '，', ',', '；', ';'], end - 1, end - searchStart);
+                if (separatorIndex >= searchStart)
+                {
+                    end = separatorIndex + 1;
+                }
+            }
+
+            // Every Unicode scalar needs at most four UTF-8 bytes, so the 450-byte budget always advances.
+            chunks.Add(text[offset..end]);
+            offset = end;
+        }
+
+        return chunks;
     }
 
     private static async Task<string> TranslateMyMemorySingleAsync(string text, string mmLang, CancellationToken cancellationToken)
@@ -475,10 +522,34 @@ public static partial class OCRTranslationService
         string json = await resp.Content.ReadAsStringAsync(cancellationToken);
 
         using JsonDocument doc = JsonDocument.Parse(json);
+        JsonElement root = doc.RootElement;
+        string details = root.TryGetProperty("responseDetails", out JsonElement detailsElement) && detailsElement.ValueKind == JsonValueKind.String
+            ? WebUtility.HtmlDecode(detailsElement.GetString() ?? string.Empty)
+            : string.Empty;
+        bool quotaFinished = root.TryGetProperty("quotaFinished", out JsonElement quotaElement) && quotaElement.ValueKind == JsonValueKind.True;
+        int? responseStatus = root.TryGetProperty("responseStatus", out JsonElement statusElement) && statusElement.TryGetInt32(out int status)
+            ? status
+            : null;
+
+        if (quotaFinished || (responseStatus == 403 && details.Contains("quota", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new InvalidOperationException(string.Format(Localization.Strings.OCRWindow_TranslationError_QuotaExceeded, "MyMemory"));
+        }
+
+        if (responseStatus is int apiStatus && (apiStatus < 200 || apiStatus >= 300))
+        {
+            throw new InvalidOperationException(FormatProviderStatusError("MyMemory", apiStatus, details));
+        }
+
         if (doc.RootElement.TryGetProperty("responseData", out JsonElement data) &&
             data.TryGetProperty("translatedText", out JsonElement translated))
         {
             string raw = translated.GetString() ?? string.Empty;
+            if (raw.Contains("MYMEMORY WARNING", StringComparison.OrdinalIgnoreCase) &&
+                (raw.Contains("QUOTA", StringComparison.OrdinalIgnoreCase) || raw.Contains("LIMIT", StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new InvalidOperationException(string.Format(Localization.Strings.OCRWindow_TranslationError_QuotaExceeded, "MyMemory"));
+            }
             return WebUtility.HtmlDecode(raw);
         }
 

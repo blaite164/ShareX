@@ -1679,7 +1679,7 @@ Fájl elérési útja: {0}</value>
     <value>A(z) {0} üres választ adott vissza.</value>
   </data>
   <data name="OCRWindow_Provider_unexpected_response" xml:space="preserve">
-    <value>Váratlan válasz ettől: {0}.</value>
+    <value>A(z) {0} válasza nem olvasható. A szolgáltatás átmenetileg nem érhető el, vagy megváltozhatott a válasz formátuma. Próbálja újra, vagy válasszon másik szolgáltatót.</value>
   </data>
   <data name="OCRWindow_Refresh_models" xml:space="preserve">
     <value>Modellek frissítése</value>
@@ -1716,6 +1716,18 @@ Fájl elérési útja: {0}</value>
   </data>
   <data name="OCRWindow_Translate_to_0" xml:space="preserve">
     <value>Fordítás erre: {0}</value>
+  </data>
+  <data name="OCRWindow_TranslationError_QuotaExceeded" xml:space="preserve">
+    <value>A(z) {0} fordítási kerete elfogyott. Ellenőrizze a szolgáltató csomagját, vagy próbálja újra a keret visszaállítása után.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RateLimited" xml:space="preserve">
+    <value>A(z) {0} túl sok fordítási kérést kapott. Várjon egy kicsit, majd próbálja újra.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RequestRejected" xml:space="preserve">
+    <value>A(z) {0} nem tudta feldolgozni a kérést. Ellenőrizze az API-kulcsot, a fiókot, a szöveget, a célnyelvet és a modell beállításait.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_ServiceUnavailable" xml:space="preserve">
+    <value>A(z) {0} nem érhető el, vagy a szolgáltatás átmenetileg nem működik. Ellenőrizze az internetkapcsolatot, vagy próbálja újra később.</value>
   </data>
   <data name="OCRWindow_Translation_provider" xml:space="preserve">
     <value>Szolgáltató</value>

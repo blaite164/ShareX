@@ -357,6 +357,10 @@ public class OCRPreview : Control
                 {
                     DrawCurvedOverlayText(context, item.Overlay, curvedPath, regionScale);
                 }
+                else if (item.Overlay.IsVerticalText)
+                {
+                    DrawVerticalOverlayText(context, item.Overlay, item.Rect, regionScale);
+                }
                 else
                 {
                     using (PushRotation(context, item.RotationAngle, item.RotationCenter))
@@ -597,6 +601,19 @@ public class OCRPreview : Control
         FlowDirection flow = overlay.IsRightToLeft ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
         TextAlignment alignment = overlay.Alignment;
 
+        if (overlay.IsVerticalText)
+        {
+            int elementCount = CountTextElements(overlay.TranslatedText);
+            double availableWidth = Math.Max(1, origRect.Width - 6);
+            double availableHeight = Math.Max(1, origRect.Height - 4);
+            double verticalFontSize = elementCount > 0
+                ? Math.Max(1, Math.Min(baseFontSize, Math.Min(availableWidth, availableHeight / elementCount) * 0.9))
+                : baseFontSize;
+            fittedRect = origRect;
+            formattedText = CreateOverlayText(" ", verticalFontSize, availableWidth, fgBrush, typeface, flow, alignment);
+            return true;
+        }
+
         double safeLeft = overlay.SafeRight > overlay.SafeLeft
             ? Math.Max(imageRect.Left, imageRect.X + (overlay.SafeLeft * regionScale))
             : imageRect.Left;
@@ -688,6 +705,60 @@ public class OCRPreview : Control
     {
         double offset = Math.Min(2, rect.Height * 0.06);
         return new Rect(rect.X, rect.Y - offset, rect.Width, rect.Height);
+    }
+
+    private static int CountTextElements(string text)
+    {
+        int count = 0;
+        TextElementEnumerator enumerator = StringInfo.GetTextElementEnumerator(text);
+        while (enumerator.MoveNext())
+        {
+            count++;
+        }
+        return count;
+    }
+
+    private static void DrawVerticalOverlayText(DrawingContext context, OCRTranslatedOverlay overlay, Rect rect, double regionScale)
+    {
+        List<string> elements = [];
+        TextElementEnumerator enumerator = StringInfo.GetTextElementEnumerator(overlay.TranslatedText);
+        while (enumerator.MoveNext())
+        {
+            elements.Add(enumerator.GetTextElement());
+        }
+
+        if (elements.Count == 0)
+        {
+            return;
+        }
+
+        double availableWidth = Math.Max(1, rect.Width - 6);
+        double availableHeight = Math.Max(1, rect.Height - 4);
+        double fontSize = Math.Clamp(overlay.BaseFontSize * regionScale, 1, 256);
+        fontSize = Math.Max(1, Math.Min(fontSize, Math.Min(availableWidth, availableHeight / elements.Count) * 0.9));
+        double cellHeight = Math.Min(fontSize * 1.1, availableHeight / elements.Count);
+        double totalHeight = cellHeight * elements.Count;
+        double top = rect.Y + ((rect.Height - totalHeight) / 2);
+        Typeface typeface = new(FontFamily.Default, FontStyle.Normal, overlay.IsBold ? FontWeight.Bold : FontWeight.Normal);
+        FlowDirection flow = overlay.IsRightToLeft ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+        SolidColorBrush brush = new(overlay.ForegroundColor);
+
+        using (context.PushClip(rect))
+        {
+            for (int i = 0; i < elements.Count; i++)
+            {
+                string element = elements[i];
+                if (string.IsNullOrWhiteSpace(element))
+                {
+                    continue;
+                }
+
+                FormattedText glyph = CreateOverlayText(element, fontSize, availableWidth, brush, typeface, flow, TextAlignment.Center);
+                double x = rect.X + ((rect.Width - glyph.Width) / 2);
+                double y = top + (i * cellHeight) + ((cellHeight - glyph.Height) / 2);
+                context.DrawText(glyph, new Point(x, y));
+            }
+        }
     }
 
     private static Rect ExpandOverlayRectVertically(Rect rect, Rect originalRect, Rect safeRect, double targetHeight)
@@ -962,7 +1033,7 @@ public class OCRPreview : Control
         for (int i = 0; i < overlays.Count; i++)
         {
             OCRTranslatedOverlay overlay = overlays[i];
-            if (overlay.LetterContours is { Count: >= 4 } contours && !overlay.TranslatedText.Contains('\n'))
+            if (!overlay.IsVerticalText && overlay.LetterContours is { Count: >= 4 } contours && !overlay.TranslatedText.Contains('\n'))
             {
                 paths[i] = BuildCurvedTextPath(overlay.OriginalText, contours, imageRect, regionScale);
             }

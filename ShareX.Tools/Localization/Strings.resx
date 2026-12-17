@@ -1680,7 +1680,19 @@ File path: {0}</value>
     <value>{0} returned an empty response.</value>
   </data>
   <data name="OCRWindow_Provider_unexpected_response" xml:space="preserve">
-    <value>Unexpected response from {0}.</value>
+    <value>Could not read the response from {0}. The service may be temporarily unavailable or its response format may have changed. Try again or choose another provider.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_QuotaExceeded" xml:space="preserve">
+    <value>The translation limit for {0} has been reached. Check the provider's plan or try again after the limit resets.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RateLimited" xml:space="preserve">
+    <value>{0} received too many translation requests. Wait a little and try again.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RequestRejected" xml:space="preserve">
+    <value>{0} could not process this request. Check the API key, account, text, target language, and model settings.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_ServiceUnavailable" xml:space="preserve">
+    <value>Could not reach {0}, or the service is temporarily unavailable. Check your internet connection or try again later.</value>
   </data>
   <data name="OCRWindow_Refresh_models" xml:space="preserve">
     <value>Refresh models</value>

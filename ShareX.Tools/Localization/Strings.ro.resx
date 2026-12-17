@@ -1679,7 +1679,7 @@ Calea fișierului: {0}</value>
     <value>{0} a returnat un răspuns gol.</value>
   </data>
   <data name="OCRWindow_Provider_unexpected_response" xml:space="preserve">
-    <value>Răspuns neașteptat de la {0}.</value>
+    <value>Răspunsul de la {0} nu a putut fi citit. Serviciul poate fi temporar indisponibil sau formatul răspunsului s-ar putea să se fi schimbat. Încercați din nou sau alegeți alt furnizor.</value>
   </data>
   <data name="OCRWindow_Refresh_models" xml:space="preserve">
     <value>Reîmprospătează modelele</value>
@@ -1716,6 +1716,18 @@ Calea fișierului: {0}</value>
   </data>
   <data name="OCRWindow_Translate_to_0" xml:space="preserve">
     <value>Traducere în {0}</value>
+  </data>
+  <data name="OCRWindow_TranslationError_QuotaExceeded" xml:space="preserve">
+    <value>Limita de traducere pentru {0} a fost atinsă. Verificați planul furnizorului sau încercați din nou după resetarea limitei.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RateLimited" xml:space="preserve">
+    <value>{0} a primit prea multe solicitări de traducere. Așteptați puțin și încercați din nou.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RequestRejected" xml:space="preserve">
+    <value>{0} nu a putut procesa această solicitare. Verificați cheia API, contul, textul, limba țintă și setările modelului.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_ServiceUnavailable" xml:space="preserve">
+    <value>Nu s-a putut contacta {0} sau serviciul este temporar indisponibil. Verificați conexiunea la internet sau încercați din nou mai târziu.</value>
   </data>
   <data name="OCRWindow_Translation_provider" xml:space="preserve">
     <value>Furnizor</value>

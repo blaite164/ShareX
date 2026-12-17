@@ -86,6 +86,15 @@ public sealed partial class PaddleOCREngine : IDisposable
     // The models are copied next to the application under this folder.
     public static string DefaultModelsFolder => Path.Combine(AppContext.BaseDirectory, "Models");
 
+    public static bool HasRequiredModels(string modelsFolder)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(modelsFolder);
+        bool hasDetector = TryFindModelFolder(modelsFolder, DetectionModelNames, HasDetectorFiles) != null;
+        bool hasRecognizer = TryFindModelFolder(modelsFolder, EslavModelNames, TextRecognizer.HasModelFiles) != null ||
+            TryFindModelFolder(modelsFolder, GeneralRecognitionModelNames, TextRecognizer.HasModelFiles) != null;
+        return hasDetector && hasRecognizer;
+    }
+
     // Loading the models takes a moment, so one engine is kept for the life of the process.
     public static PaddleOCREngine Shared
     {
@@ -134,6 +143,36 @@ public sealed partial class PaddleOCREngine : IDisposable
             _cjkRecognizer?.Dispose();
             throw;
         }
+    }
+
+    public void WarmUpCommonModels()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        using SKBitmap detectorBitmap = new(new SKImageInfo(64, 64, SKColorType.Bgra8888, SKAlphaType.Opaque));
+        detectorBitmap.Erase(SKColors.White);
+        using SKImage detectorImage = SKImage.FromBitmap(detectorBitmap);
+        _ = _detector.Detect(detectorImage);
+
+        WarmUpRecognizer(_eslavRecognizer);
+        WarmUpRecognizer(_cjkRecognizer);
+        WarmUpRecognizer(GetOptionalRecognizer(_latinModelFolder, ref _latinRecognizer));
+        if (_cjkRecognizer == null)
+        {
+            WarmUpRecognizer(GetOptionalRecognizer(_cjkModelFolder, ref _cjkRecognizer));
+        }
+    }
+
+    private static void WarmUpRecognizer(TextRecognizer? recognizer)
+    {
+        if (recognizer == null)
+        {
+            return;
+        }
+
+        using SKBitmap sample = new(new SKImageInfo(48, 48, SKColorType.Bgra8888, SKAlphaType.Opaque));
+        sample.Erase(SKColors.White);
+        _ = recognizer.RecognizeCrops([sample]);
     }
 
     private static SessionOptions CreateSessionOptions()

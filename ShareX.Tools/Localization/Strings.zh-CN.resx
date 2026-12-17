@@ -1679,7 +1679,7 @@
     <value>{0} 返回了空响应。</value>
   </data>
   <data name="OCRWindow_Provider_unexpected_response" xml:space="preserve">
-    <value>来自 {0} 的意外响应。</value>
+    <value>无法读取来自 {0} 的响应。该服务可能暂时不可用，或响应格式已更改。请重试或选择其他服务提供商。</value>
   </data>
   <data name="OCRWindow_Refresh_models" xml:space="preserve">
     <value>刷新模型</value>
@@ -1716,6 +1716,18 @@
   </data>
   <data name="OCRWindow_Translate_to_0" xml:space="preserve">
     <value>翻译为 {0}</value>
+  </data>
+  <data name="OCRWindow_TranslationError_QuotaExceeded" xml:space="preserve">
+    <value>已达到 {0} 的翻译额度。请检查服务套餐，或在额度重置后重试。</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RateLimited" xml:space="preserve">
+    <value>{0} 收到了过多翻译请求。请稍等片刻后重试。</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RequestRejected" xml:space="preserve">
+    <value>{0} 无法处理此请求。请检查 API 密钥、账户、文本、目标语言和模型设置。</value>
+  </data>
+  <data name="OCRWindow_TranslationError_ServiceUnavailable" xml:space="preserve">
+    <value>无法连接到 {0}，或该服务暂时不可用。请检查网络连接，或稍后重试。</value>
   </data>
   <data name="OCRWindow_Translation_provider" xml:space="preserve">
     <value>提供商</value>

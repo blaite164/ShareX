@@ -1679,7 +1679,7 @@ Filsökväg: {0}</value>
     <value>{0} returnerade ett tomt svar.</value>
   </data>
   <data name="OCRWindow_Provider_unexpected_response" xml:space="preserve">
-    <value>Oväntat svar från {0}.</value>
+    <value>Det gick inte att läsa svaret från {0}. Tjänsten kan vara tillfälligt otillgänglig eller så har svarsformatet ändrats. Försök igen eller välj en annan leverantör.</value>
   </data>
   <data name="OCRWindow_Refresh_models" xml:space="preserve">
     <value>Uppdatera modeller</value>
@@ -1716,6 +1716,18 @@ Filsökväg: {0}</value>
   </data>
   <data name="OCRWindow_Translate_to_0" xml:space="preserve">
     <value>Översätt till {0}</value>
+  </data>
+  <data name="OCRWindow_TranslationError_QuotaExceeded" xml:space="preserve">
+    <value>Översättningsgränsen för {0} har nåtts. Kontrollera leverantörens abonnemang eller försök igen när gränsen återställs.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RateLimited" xml:space="preserve">
+    <value>{0} har fått för många översättningsförfrågningar. Vänta en stund och försök igen.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RequestRejected" xml:space="preserve">
+    <value>{0} kunde inte behandla begäran. Kontrollera API-nyckeln, kontot, texten, målspråket och modellinställningarna.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_ServiceUnavailable" xml:space="preserve">
+    <value>Det gick inte att nå {0}, eller så är tjänsten tillfälligt otillgänglig. Kontrollera internetanslutningen eller försök igen senare.</value>
   </data>
   <data name="OCRWindow_Translation_provider" xml:space="preserve">
     <value>Leverantör</value>

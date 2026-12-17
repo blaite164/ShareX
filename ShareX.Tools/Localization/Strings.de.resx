@@ -1679,7 +1679,7 @@ Dateipfad: {0}</value>
     <value>{0} hat eine leere Antwort zurückgegeben.</value>
   </data>
   <data name="OCRWindow_Provider_unexpected_response" xml:space="preserve">
-    <value>Unerwartete Antwort von {0}.</value>
+    <value>Die Antwort von {0} konnte nicht gelesen werden. Der Dienst ist möglicherweise vorübergehend nicht verfügbar oder das Antwortformat wurde geändert. Versuchen Sie es erneut oder wählen Sie einen anderen Anbieter.</value>
   </data>
   <data name="OCRWindow_Refresh_models" xml:space="preserve">
     <value>Modelle aktualisieren</value>
@@ -1716,6 +1716,18 @@ Dateipfad: {0}</value>
   </data>
   <data name="OCRWindow_Translate_to_0" xml:space="preserve">
     <value>Übersetzen in {0}</value>
+  </data>
+  <data name="OCRWindow_TranslationError_QuotaExceeded" xml:space="preserve">
+    <value>Das Übersetzungslimit für {0} wurde erreicht. Prüfen Sie den Tarif des Anbieters oder versuchen Sie es nach der Zurücksetzung erneut.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RateLimited" xml:space="preserve">
+    <value>{0} hat zu viele Übersetzungsanfragen erhalten. Warten Sie kurz und versuchen Sie es erneut.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RequestRejected" xml:space="preserve">
+    <value>{0} konnte diese Anfrage nicht verarbeiten. Prüfen Sie den API-Schlüssel, das Konto, den Text, die Zielsprache und die Modelleinstellungen.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_ServiceUnavailable" xml:space="preserve">
+    <value>{0} ist nicht erreichbar oder der Dienst ist vorübergehend nicht verfügbar. Prüfen Sie die Internetverbindung oder versuchen Sie es später erneut.</value>
   </data>
   <data name="OCRWindow_Translation_provider" xml:space="preserve">
     <value>Anbieter</value>

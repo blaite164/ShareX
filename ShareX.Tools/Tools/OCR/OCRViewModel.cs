@@ -56,6 +56,7 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
 
     private byte[] _sourceImageData;
     private SKBitmap? _sourceSkBitmap;
+    private Bitmap? _rotatedSourceImage;
     private OCRResult? _lastResult;
     private int _recognitionVersion;
     private CancellationTokenSource? _translationCts;
@@ -69,6 +70,7 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
     public ObservableCollection<OCRAIModelOption> AvailableAIModels { get; } = [];
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PreviewImage))]
     private Bitmap? _sourceImage;
 
     [ObservableProperty]
@@ -76,6 +78,7 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowTranslatedOverlay))]
+    [NotifyPropertyChangedFor(nameof(PreviewImage))]
     private IReadOnlyList<OCRTranslatedOverlay>? _translatedOverlays;
 
     [ObservableProperty]
@@ -93,10 +96,12 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowTranslatedOverlay))]
+    [NotifyPropertyChangedFor(nameof(PreviewImage))]
     private bool _translateEnabled;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowTranslatedOverlay))]
+    [NotifyPropertyChangedFor(nameof(PreviewImage))]
     private bool _overlayTranslationOnImage;
 
     [ObservableProperty]
@@ -161,6 +166,9 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
     public bool CanSearchImage => !IsSearchingGoogleLens && _sourceImageData is { Length: > 0 };
     public bool HasError => !string.IsNullOrWhiteSpace(ErrorMessage);
     public bool ShowTranslatedOverlay => TranslateEnabled && OverlayTranslationOnImage && TranslatedOverlays is { Count: > 0 };
+    public Bitmap? PreviewImage => ShowTranslatedOverlay && TranslatedOverlays?.Any(overlay => overlay.RotateImage && !overlay.SkipOverlay) == true
+        ? _rotatedSourceImage ?? SourceImage
+        : SourceImage;
     public bool NeedsAPIKey => SelectedProvider is OCRTranslationProvider.DeepL or OCRTranslationProvider.AI;
     public bool IsAIProvider => SelectedProvider == OCRTranslationProvider.AI;
     public bool CanRefreshModels => !IsRefreshingModels && IsAIProvider;
@@ -588,8 +596,20 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
         ErrorMessage = string.Empty;
         OnPropertyChanged(nameof(HasError));
 
+        OCRTranslationRequest? request = null;
+
         try
         {
+            request = new OCRTranslationRequest(
+                SelectedProvider,
+                SelectedTargetLanguage.Code,
+                _deepLAPIKey,
+                _options.DeepLCustomURL,
+                _selectedAIProvider,
+                GetActiveAIKey(),
+                GetActiveAIModelId(),
+                _aiOptions);
+
             if (_sourceSkBitmap == null && _sourceImageData.Length > 0)
             {
                 byte[] snapshot = _sourceImageData;
@@ -612,16 +632,6 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
                 return;
             }
 
-            OCRTranslationRequest request = new(
-                SelectedProvider,
-                SelectedTargetLanguage.Code,
-                _deepLAPIKey,
-                _options.DeepLCustomURL,
-                _selectedAIProvider,
-                GetActiveAIKey(),
-                GetActiveAIModelId(),
-                _aiOptions);
-
             IReadOnlyList<string> translatedSegments = await OCRTranslationService.TranslateContextualBatchAsync(
                 [.. blocks.Select(b => b.OriginalText)],
                 [.. blocks.Select(b => b.StartsParagraph)],
@@ -640,27 +650,46 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
                 OCRTranslationBlock b = blocks[i];
                 string translated = OCRTranslationOverlayBuilder.NormalizeRepeatedDashes(
                     i < translatedSegments.Count ? translatedSegments[i] : b.OriginalText);
+                float translationFontScale = OCRTranslationOverlayBuilder.GetTranslationFontScale(b.OriginalText, translated);
+                bool rotateImage = b.RotateImage && _rotatedSourceImage != null && _sourceSkBitmap != null;
+                float imageWidth = _sourceSkBitmap?.Width ?? 0;
+                float rotatedImageWidth = _sourceSkBitmap?.Height ?? 0;
+                SKRect bounds = rotateImage ? RotateRectCounterClockwise(b.Bounds, imageWidth) : b.Bounds;
+                SKRect? gradientBounds = rotateImage && b.BackgroundGradientBounds is SKRect originalGradientBounds
+                    ? RotateRectCounterClockwise(originalGradientBounds, imageWidth)
+                    : b.BackgroundGradientBounds;
+                SKPoint? gradientStart = rotateImage && b.BackgroundGradientStart is SKPoint originalGradientStart
+                    ? RotatePointCounterClockwise(originalGradientStart, imageWidth)
+                    : b.BackgroundGradientStart;
+                SKPoint? gradientEnd = rotateImage && b.BackgroundGradientEnd is SKPoint originalGradientEnd
+                    ? RotatePointCounterClockwise(originalGradientEnd, imageWidth)
+                    : b.BackgroundGradientEnd;
+                IReadOnlyList<SKPoint[]>? selectionPolygons = rotateImage && b.SelectionPolygons != null
+                    ? b.SelectionPolygons.Select(polygon => polygon.Select(point => RotatePointCounterClockwise(point, imageWidth)).ToArray()).ToArray()
+                    : b.SelectionPolygons;
                 overlays.Add(new OCRTranslatedOverlay(
-                    b.Bounds,
+                    bounds,
                     b.OriginalText,
                     translated,
                     b.BackgroundColor,
                     b.ForegroundColor,
-                    b.BaseFontSize,
+                    b.BaseFontSize * translationFontScale,
                     b.Alignment,
                     b.IsRightToLeft,
                     b.IsBold,
                     b.IsSingleLine,
-                    b.SafeLeft,
-                    b.SafeRight,
+                    rotateImage ? 0 : b.SafeLeft,
+                    rotateImage ? rotatedImageWidth : b.SafeRight,
                     b.BackgroundGradient,
-                    b.BackgroundGradientBounds,
-                    b.LetterContours,
-                    b.BackgroundGradientStart,
-                    b.BackgroundGradientEnd,
-                    b.SkipOverlay,
-                    b.RotationAngle,
-                    b.SelectionPolygons));
+                    gradientBounds,
+                    rotateImage ? null : b.LetterContours,
+                    gradientStart,
+                    gradientEnd,
+                    b.SkipOverlay || (b.RotateImage && !rotateImage),
+                    rotateImage ? 0 : b.RotationAngle,
+                    selectionPolygons,
+                    b.IsVerticalText,
+                    rotateImage));
             }
 
             CachedTranslation entry = new(blocks, translatedSegments, overlays);
@@ -675,14 +704,20 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
                 await CopyTextRequested(ResultText);
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException ex)
         {
+            if (!cts.IsCancellationRequested && version == _recognitionVersion)
+            {
+                ErrorMessage = request == null ? ex.Message : OCRTranslationService.FormatTranslationError(ex, request);
+                OnPropertyChanged(nameof(HasError));
+                ToolsDiagnostics.ReportWarning(nameof(OCRViewModel), "OCR translation timed out.", ex);
+            }
         }
         catch (Exception ex)
         {
             if (!cts.IsCancellationRequested && version == _recognitionVersion)
             {
-                ErrorMessage = ex.Message;
+                ErrorMessage = request == null ? ex.Message : OCRTranslationService.FormatTranslationError(ex, request);
                 OnPropertyChanged(nameof(HasError));
                 ToolsDiagnostics.ReportWarning(nameof(OCRViewModel), "OCR translation failed.", ex);
             }
@@ -840,7 +875,11 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
             using MemoryStream stream = new(imageData, writable: false);
             Bitmap preview = new(stream);
             SourceImage?.Dispose();
+            _rotatedSourceImage?.Dispose();
+            _rotatedSourceImage = null;
             SourceImage = preview;
+            _rotatedSourceImage = CreateCounterClockwiseRotatedPreview(imageData);
+            OnPropertyChanged(nameof(PreviewImage));
 
             // Skia bitmap is decoded lazily off the UI thread only if translation overlays are needed.
             _sourceSkBitmap?.Dispose();
@@ -853,11 +892,41 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
         }
     }
 
+    private static Bitmap? CreateCounterClockwiseRotatedPreview(byte[] imageData)
+    {
+        using SKBitmap? source = SKBitmap.Decode(imageData);
+        if (source == null || source.Width <= 0 || source.Height <= 0)
+        {
+            return null;
+        }
+
+        using SKBitmap rotated = new(new SKImageInfo(source.Height, source.Width, SKColorType.Rgba8888, SKAlphaType.Premul));
+        using (SKCanvas canvas = new(rotated))
+        {
+            canvas.Translate(0, source.Width);
+            canvas.RotateDegrees(-90);
+            canvas.DrawBitmap(source, 0, 0);
+            canvas.Flush();
+        }
+
+        using SKImage image = SKImage.FromBitmap(rotated);
+        using SKData encoded = image.Encode(SKEncodedImageFormat.Png, 100);
+        using MemoryStream rotatedStream = new(encoded.ToArray(), writable: false);
+        return new Bitmap(rotatedStream);
+    }
+
+    private static SKRect RotateRectCounterClockwise(SKRect bounds, float imageWidth) =>
+        new(bounds.Top, imageWidth - bounds.Right, bounds.Bottom, imageWidth - bounds.Left);
+
+    private static SKPoint RotatePointCounterClockwise(SKPoint point, float imageWidth) =>
+        new(point.Y, imageWidth - point.X);
+
     public void Dispose()
     {
         ++_recognitionVersion;
         CancelTranslation();
         SourceImage?.Dispose();
+        _rotatedSourceImage?.Dispose();
         _sourceSkBitmap?.Dispose();
         _sourceSkBitmap = null;
     }

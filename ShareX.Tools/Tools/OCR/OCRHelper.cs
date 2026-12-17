@@ -30,6 +30,17 @@ namespace ShareX.Tools;
 
 public static class OCRHelper
 {
+    public static Task WarmUpAsync()
+    {
+        return Task.Run(() =>
+        {
+            if (PaddleOCREngine.HasRequiredModels(PaddleOCREngine.DefaultModelsFolder))
+            {
+                PaddleOCREngine.Shared.WarmUpCommonModels();
+            }
+        });
+    }
+
     public static Task<OCRResult> Recognize(Bitmap bitmap)
     {
         return Task.Run(() => PaddleOCREngine.Shared.Recognize(bitmap));

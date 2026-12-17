@@ -1679,7 +1679,7 @@ Cesta k souboru: {0}</value>
     <value>Služba {0} vrátila prázdnou odpověď.</value>
   </data>
   <data name="OCRWindow_Provider_unexpected_response" xml:space="preserve">
-    <value>Neočekávaná odpověď od {0}.</value>
+    <value>Odpověď služby {0} se nepodařilo přečíst. Služba může být dočasně nedostupná nebo se mohl změnit formát odpovědi. Zkuste to znovu nebo vyberte jiného poskytovatele.</value>
   </data>
   <data name="OCRWindow_Refresh_models" xml:space="preserve">
     <value>Obnovit modely</value>
@@ -1716,6 +1716,18 @@ Cesta k souboru: {0}</value>
   </data>
   <data name="OCRWindow_Translate_to_0" xml:space="preserve">
     <value>Přeložit do: {0}</value>
+  </data>
+  <data name="OCRWindow_TranslationError_QuotaExceeded" xml:space="preserve">
+    <value>Byl dosažen limit překladu služby {0}. Zkontrolujte tarif poskytovatele nebo to zkuste znovu po obnovení limitu.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RateLimited" xml:space="preserve">
+    <value>Služba {0} přijala příliš mnoho požadavků na překlad. Chvíli počkejte a zkuste to znovu.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RequestRejected" xml:space="preserve">
+    <value>Služba {0} nemohla tento požadavek zpracovat. Zkontrolujte klíč API, účet, text, cílový jazyk a nastavení modelu.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_ServiceUnavailable" xml:space="preserve">
+    <value>Službu {0} se nepodařilo kontaktovat nebo je dočasně nedostupná. Zkontrolujte připojení k internetu nebo to zkuste později.</value>
   </data>
   <data name="OCRWindow_Translation_provider" xml:space="preserve">
     <value>Poskytovatel</value>

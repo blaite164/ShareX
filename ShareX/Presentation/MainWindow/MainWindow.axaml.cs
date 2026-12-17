@@ -42,6 +42,7 @@ using ShareX.Icons;
 using ShareX.Localization;
 using ShareX.UploadersLib;
 using ShareX.UploadersLib.FileUploaders;
+using ShareX.Tools;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -176,6 +177,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         Dispatcher.UIThread.Post(WarmUpTrayMenu, DispatcherPriority.Background);
         DispatcherTimer.RunOnce(() => Dispatcher.UIThread.Post(WarmUpRegionCapture, DispatcherPriority.ApplicationIdle),
             TimeSpan.FromSeconds(2));
+
+        if (ApplicationState.HotkeysConfigOrNull?.Hotkeys.Any(hotkey =>
+                hotkey.TaskSettings?.Job == HotkeyType.OCR && hotkey.HotkeyInfo?.IsValidHotkey == true) == true)
+        {
+            DispatcherTimer.RunOnce(() => Dispatcher.UIThread.Post(() => _ = WarmUpOCRModelsAsync(), DispatcherPriority.ApplicationIdle),
+                TimeSpan.FromSeconds(8));
+        }
     }
 
     public void ShowAndActivate()
@@ -360,6 +368,26 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             {
                 anchor.Close();
             }
+        }
+    }
+
+    private async Task WarmUpOCRModelsAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        long start = System.Diagnostics.Stopwatch.GetTimestamp();
+
+        try
+        {
+            await OCRHelper.WarmUpAsync();
+            DebugHelper.WriteLine($"OCR model warm-up: {System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds:0} ms");
+        }
+        catch (Exception e)
+        {
+            DebugHelper.WriteException(e, "OCR model warm-up failed.");
         }
     }
 

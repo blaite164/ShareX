@@ -1679,7 +1679,7 @@
     <value>{0} ने खाली उत्तर लौटाया।</value>
   </data>
   <data name="OCRWindow_Provider_unexpected_response" xml:space="preserve">
-    <value>{0} से अनपेक्षित उत्तर।</value>
+    <value>‏{0} का उत्तर पढ़ा नहीं जा सका। सेवा अस्थायी रूप से अनुपलब्ध हो सकती है या उत्तर का प्रारूप बदल गया हो सकता है। फिर कोशिश करें या कोई अन्य प्रदाता चुनें।</value>
   </data>
   <data name="OCRWindow_Refresh_models" xml:space="preserve">
     <value>मॉडल ताज़ा करें</value>
@@ -1716,6 +1716,18 @@
   </data>
   <data name="OCRWindow_Translate_to_0" xml:space="preserve">
     <value>{0} में अनुवाद करें</value>
+  </data>
+  <data name="OCRWindow_TranslationError_QuotaExceeded" xml:space="preserve">
+    <value>{0} की अनुवाद सीमा पूरी हो गई है। प्रदाता का प्लान जाँचें या सीमा रीसेट होने के बाद फिर कोशिश करें।</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RateLimited" xml:space="preserve">
+    <value>{0} को अनुवाद के बहुत अधिक अनुरोध मिले हैं। थोड़ी देर प्रतीक्षा करें और फिर कोशिश करें।</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RequestRejected" xml:space="preserve">
+    <value>{0} इस अनुरोध को संसाधित नहीं कर सका। API कुंजी, खाता, पाठ, लक्ष्य भाषा और मॉडल सेटिंग जाँचें।</value>
+  </data>
+  <data name="OCRWindow_TranslationError_ServiceUnavailable" xml:space="preserve">
+    <value>{0} से संपर्क नहीं हो सका या सेवा अस्थायी रूप से अनुपलब्ध है। इंटरनेट कनेक्शन जाँचें या बाद में फिर कोशिश करें।</value>
   </data>
   <data name="OCRWindow_Translation_provider" xml:space="preserve">
     <value>प्रदाता</value>

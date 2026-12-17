@@ -1679,7 +1679,7 @@
     <value>{0} が空の応答を返しました。</value>
   </data>
   <data name="OCRWindow_Provider_unexpected_response" xml:space="preserve">
-    <value>{0} からの予期しない応答です。</value>
+    <value>{0} の応答を読み取れませんでした。サービスが一時的に利用できないか、応答形式が変更された可能性があります。もう一度お試しいただくか、別のプロバイダーを選択してください。</value>
   </data>
   <data name="OCRWindow_Refresh_models" xml:space="preserve">
     <value>モデルを更新</value>
@@ -1716,6 +1716,18 @@
   </data>
   <data name="OCRWindow_Translate_to_0" xml:space="preserve">
     <value>{0} に翻訳</value>
+  </data>
+  <data name="OCRWindow_TranslationError_QuotaExceeded" xml:space="preserve">
+    <value>{0} の翻訳上限に達しました。プロバイダーのプランを確認するか、上限がリセットされた後にもう一度お試しください。</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RateLimited" xml:space="preserve">
+    <value>{0} への翻訳リクエストが多すぎます。しばらく待ってからもう一度お試しください。</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RequestRejected" xml:space="preserve">
+    <value>{0} はこのリクエストを処理できませんでした。API キー、アカウント、テキスト、翻訳先の言語、モデル設定を確認してください。</value>
+  </data>
+  <data name="OCRWindow_TranslationError_ServiceUnavailable" xml:space="preserve">
+    <value>{0} に接続できないか、サービスが一時的に利用できません。インターネット接続を確認するか、しばらくしてから再試行してください。</value>
   </data>
   <data name="OCRWindow_Translation_provider" xml:space="preserve">
     <value>プロバイダー</value>

@@ -1679,7 +1679,7 @@
     <value>{0} پاسخ خالی بازگرداند.</value>
   </data>
   <data name="OCRWindow_Provider_unexpected_response" xml:space="preserve">
-    <value>پاسخ غیرمنتظره از {0}.</value>
+    <value>خواندن پاسخ {0} ممکن نشد. ممکن است سرویس موقتاً در دسترس نباشد یا قالب پاسخ تغییر کرده باشد. دوباره تلاش کنید یا ارائه‌دهندهٔ دیگری انتخاب کنید.</value>
   </data>
   <data name="OCRWindow_Refresh_models" xml:space="preserve">
     <value>تازه‌سازی مدل‌ها</value>
@@ -1716,6 +1716,18 @@
   </data>
   <data name="OCRWindow_Translate_to_0" xml:space="preserve">
     <value>ترجمه به {0}</value>
+  </data>
+  <data name="OCRWindow_TranslationError_QuotaExceeded" xml:space="preserve">
+    <value>سقف ترجمه {0} تمام شده است. طرح ارائه‌دهنده را بررسی کنید یا پس از بازنشانی محدودیت دوباره تلاش کنید.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RateLimited" xml:space="preserve">
+    <value>درخواست‌های ترجمهٔ زیادی به {0} ارسال شده است. کمی صبر کنید و دوباره تلاش کنید.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RequestRejected" xml:space="preserve">
+    <value>‏{0} نتوانست این درخواست را پردازش کند. کلید API، حساب، متن، زبان مقصد و تنظیمات مدل را بررسی کنید.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_ServiceUnavailable" xml:space="preserve">
+    <value>اتصال به {0} ممکن نشد یا سرویس موقتاً در دسترس نیست. اتصال اینترنت را بررسی کنید یا بعداً دوباره تلاش کنید.</value>
   </data>
   <data name="OCRWindow_Translation_provider" xml:space="preserve">
     <value>ارائه‌دهنده</value>
