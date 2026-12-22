@@ -406,8 +406,11 @@ public static partial class OCRTranslationService
 
         OCRTranslationLanguage lang = ResolveLanguage(request.TargetLanguage);
         string systemPrompt =
-            $"Translate each string in the user's JSON array into {lang.Name} (language code '{lang.Code}'). " +
-            $"Return ONLY a valid JSON array of strings with the exact same length ({texts.Count}) and order, preserving internal line breaks, with no markdown fences, thinking tags, or commentary.";
+            $"Translate the OCR text into {lang.Name} (language code '{lang.Code}'), using surrounding text as context where relevant. " +
+            $"Keep the same JSON array structure, item count ({texts.Count}), and order, and preserve internal line breaks. " +
+            "Prefer concise, natural wording with a visual length close to the source when the meaning allows, so it is more likely to fit the original text area. " +
+            "Do not omit meaning or use unnatural wording just to match the source length. " +
+            "Return ONLY a valid JSON array of strings, with no markdown fences, thinking tags, or commentary.";
         string inputJson = JsonSerializer.Serialize(texts);
 
         string rawResponse = request.AIProvider switch

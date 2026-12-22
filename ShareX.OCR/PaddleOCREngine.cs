@@ -340,7 +340,7 @@ public sealed partial class PaddleOCREngine : IDisposable
         float minScore)
     {
         RecognizedLine[] lines = recognizer.RecognizeCrops(crops);
-        TryFlippedRotated(recognizer, crops, isRotated, angles, lines);
+        bool[] flippedForReading = TryFlippedRotated(recognizer, crops, isRotated, angles, lines);
 
         List<OCRTextRegion> regions = [];
         for (int i = 0; i < boxes.Count; i++)
@@ -378,7 +378,13 @@ public sealed partial class PaddleOCREngine : IDisposable
                     : mappedBox;
                 bool isCurved = curvedRegions[i] || arcColumns[i] != null;
                 points = ExpandTrailingPunctuationOutline(points, text, isCurved, origWidth, origHeight);
-                regions.Add(new OCRTextRegion(points, text, line.Score, IsCurved: isCurved));
+                float? readingAngle = isRotated[i]
+                    ? NormalizeReadingAngle(angles[i] + (flippedForReading[i] ? 180f : 0f))
+                    : null;
+                regions.Add(new OCRTextRegion(points, text, line.Score, IsCurved: isCurved)
+                {
+                    ReadingAngleDegrees = readingAngle
+                });
             }
         }
 
@@ -399,8 +405,8 @@ public sealed partial class PaddleOCREngine : IDisposable
         float minScore)
     {
         RecognizedLine[] eslavDetails = _eslavRecognizer!.RecognizeCrops(crops);
-        TryFlippedRotated(_eslavRecognizer, crops, isRotated, angles, eslavDetails);
-        TryExtractDominantBandFromTallCrops(_eslavRecognizer, crops, isRotated, eslavDetails);
+        bool[] flippedForReading = TryFlippedRotated(_eslavRecognizer, crops, isRotated, angles, eslavDetails);
+        TryExtractDominantBandFromTallCrops(_eslavRecognizer, crops, isRotated, eslavDetails, flippedForReading);
         TryReRecognizeWithoutBoxFrame(_eslavRecognizer, crops, isRotated, eslavDetails);
 
         RecognizedLine[] bestDetails = (RecognizedLine[])eslavDetails.Clone();
@@ -734,7 +740,13 @@ public sealed partial class PaddleOCREngine : IDisposable
                 : mappedBox;
             bool isCurved = curvedRegions[i] || arcColumns[i] != null;
             points = ExpandTrailingPunctuationOutline(points, text, isCurved, origWidth, origHeight);
-            regions.Add(new OCRTextRegion(points, text, score, IsCurved: isCurved));
+            float? readingAngle = isRotated[i]
+                ? NormalizeReadingAngle(angles[i] + (flippedForReading[i] ? 180f : 0f))
+                : null;
+            regions.Add(new OCRTextRegion(points, text, score, IsCurved: isCurved)
+            {
+                ReadingAngleDegrees = readingAngle
+            });
         }
 
         return new OCRResult(regions);
@@ -744,9 +756,10 @@ public sealed partial class PaddleOCREngine : IDisposable
         TextRecognizer recognizer,
         SKBitmap[] crops,
         bool[] isRotated,
-        RecognizedLine[] details)
+        RecognizedLine[] details,
+        bool[] flippedForReading)
     {
-        List<(int CropIndex, SKBitmap BandCrop)> bandCandidates = [];
+        List<(int CropIndex, SKBitmap BandCrop, bool IsFlipped)> bandCandidates = [];
 
         try
         {
@@ -767,10 +780,10 @@ public sealed partial class PaddleOCREngine : IDisposable
                     }
 
                     SKBitmap sub = ImageTensor.CropVertical(crop, sy, ey);
-                    bandCandidates.Add((i, sub));
+                    bandCandidates.Add((i, sub, false));
                     if (isRotated[i])
                     {
-                        bandCandidates.Add((i, ImageTensor.Rotate180(sub)));
+                        bandCandidates.Add((i, ImageTensor.Rotate180(sub), true));
                     }
                 }
             }
@@ -810,13 +823,17 @@ public sealed partial class PaddleOCREngine : IDisposable
             {
                 crops[idx].Dispose();
                 crops[idx] = bandCandidates[bestK].BandCrop;
-                bandCandidates[bestK] = (idx, null!);
+                if (bandCandidates[bestK].IsFlipped)
+                {
+                    flippedForReading[idx] = !flippedForReading[idx];
+                }
+                bandCandidates[bestK] = (idx, null!, false);
                 details[idx] = candDetails[bestK];
             }
         }
         finally
         {
-            foreach ((_, SKBitmap? b) in bandCandidates)
+            foreach ((_, SKBitmap? b, _) in bandCandidates)
             {
                 b?.Dispose();
             }
@@ -1043,13 +1060,14 @@ public sealed partial class PaddleOCREngine : IDisposable
             candScore < curScore + 0.06f;
     }
 
-    private static void TryFlippedRotated(
+    private static bool[] TryFlippedRotated(
         TextRecognizer recognizer,
         SKBitmap[] crops,
         bool[] isRotated,
         float[] angles,
         RecognizedLine[] details)
     {
+        bool[] flippedForReading = new bool[crops.Length];
         List<int> flipIndices = [];
         for (int i = 0; i < crops.Length; i++)
         {
@@ -1061,7 +1079,7 @@ public sealed partial class PaddleOCREngine : IDisposable
 
         if (flipIndices.Count == 0)
         {
-            return;
+            return flippedForReading;
         }
 
         SKBitmap[] flippedCrops = new SKBitmap[flipIndices.Count];
@@ -1091,6 +1109,7 @@ public sealed partial class PaddleOCREngine : IDisposable
                     crops[idx] = flippedCrops[k];
                     flippedCrops[k] = null!;
                     details[idx] = flipped;
+                    flippedForReading[idx] = true;
                 }
             }
         }
@@ -1101,6 +1120,15 @@ public sealed partial class PaddleOCREngine : IDisposable
                 fc?.Dispose();
             }
         }
+
+        return flippedForReading;
+    }
+
+    private static float NormalizeReadingAngle(float angle)
+    {
+        while (angle > 180f) angle -= 360f;
+        while (angle <= -180f) angle += 360f;
+        return angle;
     }
 
     private static void AddReplacement(Dictionary<int, List<TextReplacement>> byLine, int lineIndex, TextReplacement replacement)

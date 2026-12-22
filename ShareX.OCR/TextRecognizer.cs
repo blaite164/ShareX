@@ -135,7 +135,7 @@ internal sealed class TextRecognizer : IDisposable
             yEdge = box[0] - box[1];
             lineWidth = height;
             lineHeight = width;
-            angleDeg = 90f;
+            angleDeg = MathF.Atan2(xEdge.Y, xEdge.X) * (180f / MathF.PI);
             isRotatedOrVertical = true;
         }
         else

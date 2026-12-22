@@ -296,29 +296,41 @@ public class OCRPreview : Control
             Rect verticalSafeRect = GetOverlayVerticalSafeRect(overlay, renderableOverlays, imageRect, regionScale);
             float rotationAngle = overlay.RotationAngle;
             OCRTranslatedOverlay fitOverlay = overlay;
-            if (MathF.Abs(rotationAngle) >= 12f)
+            if (MathF.Abs(rotationAngle) >= 3f)
             {
-                SKRect bounds = overlay.Bounds;
-                float centerX = bounds.MidX;
-                float centerY = bounds.MidY;
-                const float rotatedBackgroundPadding = 5f;
-                float fitWidth = (MathF.Abs(rotationAngle) > 75f ? bounds.Height : bounds.Width) + (rotatedBackgroundPadding * 2);
-                float fitHeight = (MathF.Abs(rotationAngle) > 75f ? bounds.Width : bounds.Height) + (rotatedBackgroundPadding * 2);
+                SKRect bounds = overlay.RotationFitBounds ?? overlay.Bounds;
+                if (overlay.RotationFitBounds == null)
+                {
+                    float centerX = bounds.MidX;
+                    float centerY = bounds.MidY;
+                    const float rotatedBackgroundPadding = 5f;
+                    float fitWidth = (MathF.Abs(rotationAngle) > 75f ? bounds.Height : bounds.Width) + (rotatedBackgroundPadding * 2);
+                    float fitHeight = (MathF.Abs(rotationAngle) > 75f ? bounds.Width : bounds.Height) + (rotatedBackgroundPadding * 2);
+                    bounds = new SKRect(centerX - fitWidth * 0.5f, centerY - fitHeight * 0.5f,
+                        centerX + fitWidth * 0.5f, centerY + fitHeight * 0.5f);
+                }
+
                 fitOverlay = overlay with
                 {
-                    Bounds = new SKRect(centerX - fitWidth * 0.5f, centerY - fitHeight * 0.5f,
-                        centerX + fitWidth * 0.5f, centerY + fitHeight * 0.5f),
+                    Bounds = bounds,
                     RotationAngle = 0,
-                    IsSingleLine = true
+                    IsSingleLine = true,
+                    // AABB-derived safe ranges can span all neighboring rotated rows.
+                    // Keep this translation within its own text-aligned source width.
+                    SafeLeft = bounds.Left,
+                    SafeRight = bounds.Right
                 };
             }
 
-            if (TryFitOverlayLayout(fitOverlay, imageRect, regionScale, verticalSafeRect, fgBrush, out Rect rect, out FormattedText ft))
+            bool keepInsideRotatedRow = overlay.RotationFitBounds != null && MathF.Abs(rotationAngle) >= 3f;
+            if (TryFitOverlayLayout(fitOverlay, imageRect, regionScale, verticalSafeRect, fgBrush,
+                keepInsideRotatedRow, out Rect rect, out FormattedText ft))
             {
                 CurvedTextPath? curvedPath = curvedPaths[overlayIndex];
+                SKRect rotationBounds = overlay.RotationFitBounds ?? overlay.Bounds;
                 Point rotationCenter = new(
-                    imageRect.X + (overlay.Bounds.MidX * regionScale),
-                    imageRect.Y + (overlay.Bounds.MidY * regionScale));
+                    imageRect.X + (rotationBounds.MidX * regionScale),
+                    imageRect.Y + (rotationBounds.MidY * regionScale));
                 items.Add((overlay, rect, ft, curvedPath, rotationAngle, rotationCenter));
             }
         }
@@ -392,6 +404,29 @@ public class OCRPreview : Control
         return context.PushTransform(new Matrix(cos, sin, -sin, cos,
             center.X - (cos * center.X) + (sin * center.Y),
             center.Y - (sin * center.X) - (cos * center.Y)));
+    }
+
+    private static Rect GetRotatedRectBounds(Rect rect, double angleDegrees, Point center)
+    {
+        double radians = angleDegrees * Math.PI / 180;
+        double cos = Math.Cos(radians);
+        double sin = Math.Sin(radians);
+        Point Rotate(Point point)
+        {
+            double x = point.X - center.X;
+            double y = point.Y - center.Y;
+            return new Point(center.X + (cos * x) - (sin * y), center.Y + (sin * x) + (cos * y));
+        }
+
+        Point[] corners =
+        [
+            Rotate(rect.TopLeft), Rotate(rect.TopRight), Rotate(rect.BottomRight), Rotate(rect.BottomLeft)
+        ];
+        double left = corners.Min(point => point.X);
+        double top = corners.Min(point => point.Y);
+        double right = corners.Max(point => point.X);
+        double bottom = corners.Max(point => point.Y);
+        return new Rect(left, top, right - left, bottom - top);
     }
 
     private static void DrawSelectionBackground(
@@ -585,10 +620,13 @@ public class OCRPreview : Control
         double regionScale,
         Rect verticalSafeRect,
         IBrush fgBrush,
+        bool keepInsideRotatedRow,
         out Rect fittedRect,
         out FormattedText formattedText)
     {
-        Rect origRect = GetOverlayScreenRect(overlay, imageRect, regionScale);
+        // A rotated row can have valid text coordinates whose unrotated rectangle
+        // crosses the image edge. Clipping before rotation collapses its line length.
+        Rect origRect = GetOverlayScreenRect(overlay, imageRect, regionScale, clipToImageBounds: !keepInsideRotatedRow);
         if (origRect.Width < 4 || origRect.Height < 4)
         {
             fittedRect = default;
@@ -633,34 +671,60 @@ public class OCRPreview : Control
 
         Rect rect = origRect;
         double fontSize = baseFontSize;
-        double minFontSize = Math.Max(1, baseFontSize * 0.75);
+        double minFontSize = Math.Max(1, baseFontSize * (keepInsideRotatedRow ? 0.6 : 0.75));
+        string translatedText = keepInsideRotatedRow
+            ? string.Join(" ", overlay.TranslatedText.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            : overlay.TranslatedText;
 
-        if (overlay.IsSingleLine && !overlay.TranslatedText.Contains('\n'))
+        if (keepInsideRotatedRow || (overlay.IsSingleLine && !translatedText.Contains('\n')))
         {
             double maxSingleLineWidth = Math.Max(1, maxAvailWidth - 6);
-            FormattedText unwrapped = CreateOverlayText(overlay.TranslatedText, fontSize, double.PositiveInfinity, fgBrush, typeface, flow, TextAlignment.Left);
+            FormattedText unwrapped = CreateOverlayText(translatedText, fontSize, double.PositiveInfinity, fgBrush, typeface, flow, TextAlignment.Left);
 
-            // First use a modest size reduction. If the translated text is still longer than its
-            // source row, let it wrap instead of shrinking it into an unreadable single line.
-            for (int attempt = 0; attempt < 3 && unwrapped.Width > maxSingleLineWidth && fontSize > minFontSize; attempt++)
+            // On ordinary rows, reduce modestly and allow wrapping when needed. A rotated row
+            // uses a stricter fit below so it cannot spill into the neighboring source line.
+            int widthFitAttempts = keepInsideRotatedRow ? 6 : 3;
+            for (int attempt = 0; attempt < widthFitAttempts && unwrapped.Width > maxSingleLineWidth && fontSize > minFontSize; attempt++)
             {
                 double fitScale = maxSingleLineWidth / unwrapped.Width;
                 fontSize = Math.Max(minFontSize, fontSize * Math.Min(0.98, fitScale * 0.98));
-                unwrapped = CreateOverlayText(overlay.TranslatedText, fontSize, double.PositiveInfinity, fgBrush, typeface, flow, TextAlignment.Left);
+                unwrapped = CreateOverlayText(translatedText, fontSize, double.PositiveInfinity, fgBrush, typeface, flow, TextAlignment.Left);
+            }
+
+            if (keepInsideRotatedRow && unwrapped.Width > maxSingleLineWidth + 0.5)
+            {
+                fittedRect = default;
+                formattedText = null!;
+                return false;
             }
 
             double targetWidth = Math.Clamp(Math.Ceiling(unwrapped.Width) + 6, origRect.Width, maxAvailWidth);
             rect = AnchorRectWidth(origRect, targetWidth, alignment, safeLeft, safeRight);
             double innerWidth = Math.Max(1, rect.Width - 6);
-            FormattedText singleFt = CreateOverlayText(overlay.TranslatedText, fontSize, innerWidth, fgBrush, typeface, flow, alignment);
+            FormattedText singleFt = CreateOverlayText(translatedText, fontSize, innerWidth, fgBrush, typeface, flow, alignment);
 
-            double maxAllowedHeight = Math.Max(origRect.Height, verticalSafeRect.Height);
+            double maxAllowedHeight = keepInsideRotatedRow ? origRect.Height : Math.Max(origRect.Height, verticalSafeRect.Height);
             double maxWrappedTextHeight = Math.Max(1, maxAllowedHeight - 4);
-            for (int attempt = 0; attempt < 3 && singleFt.Height > maxWrappedTextHeight && fontSize > minFontSize; attempt++)
+            int heightFitAttempts = keepInsideRotatedRow ? 6 : 3;
+            for (int attempt = 0; attempt < heightFitAttempts && singleFt.Height > maxWrappedTextHeight && fontSize > minFontSize; attempt++)
             {
                 double fitScale = maxWrappedTextHeight / singleFt.Height;
                 fontSize = Math.Max(minFontSize, fontSize * Math.Min(0.98, fitScale * 0.98));
-                singleFt = CreateOverlayText(overlay.TranslatedText, fontSize, innerWidth, fgBrush, typeface, flow, alignment);
+                singleFt = CreateOverlayText(translatedText, fontSize, innerWidth, fgBrush, typeface, flow, alignment);
+            }
+
+            if (keepInsideRotatedRow && singleFt.Height > maxWrappedTextHeight + 0.5)
+            {
+                fittedRect = default;
+                formattedText = null!;
+                return false;
+            }
+
+            if (keepInsideRotatedRow)
+            {
+                fittedRect = ShiftOverlayUp(origRect);
+                formattedText = singleFt;
+                return true;
             }
 
             double targetHeight = Math.Min(maxAllowedHeight, Math.Max(origRect.Height, singleFt.Height + 4));
@@ -788,7 +852,7 @@ public class OCRPreview : Control
         Rect imageRect,
         double regionScale)
     {
-        Rect currentRect = GetOverlayScreenRect(overlay, imageRect, regionScale);
+        Rect currentRect = GetOverlayFitScreenRect(overlay, imageRect, regionScale);
         double safeTop = imageRect.Top;
         double safeBottom = imageRect.Bottom;
 
@@ -799,7 +863,7 @@ public class OCRPreview : Control
                 continue;
             }
 
-            Rect otherRect = GetOverlayScreenRect(otherOverlay, imageRect, regionScale);
+            Rect otherRect = GetOverlayFitScreenRect(otherOverlay, imageRect, regionScale);
             double horizontalOverlap = Math.Min(currentRect.Right, otherRect.Right) - Math.Max(currentRect.Left, otherRect.Left);
             if (horizontalOverlap < Math.Min(currentRect.Width, otherRect.Width) * 0.15)
             {
@@ -821,6 +885,26 @@ public class OCRPreview : Control
         return new Rect(currentRect.X, safeTop, currentRect.Width, Math.Max(0, safeBottom - safeTop));
     }
 
+    private static Rect GetOverlayFitScreenRect(OCRTranslatedOverlay overlay, Rect imageRect, double regionScale)
+    {
+        // A rotated line's axis-aligned source bounds can overlap neighboring lines even when
+        // the text itself does not. Use its text-aligned dimensions when reserving vertical room.
+        if (overlay.RotationFitBounds is SKRect fitBounds)
+        {
+            double left = imageRect.X + (fitBounds.Left * regionScale);
+            double top = imageRect.Y + (fitBounds.Top * regionScale);
+            double right = imageRect.X + (fitBounds.Right * regionScale);
+            double bottom = imageRect.Y + (fitBounds.Bottom * regionScale);
+            return new Rect(
+                Math.Max(imageRect.Left, left),
+                Math.Max(imageRect.Top, top),
+                Math.Max(0, Math.Min(imageRect.Right, right) - Math.Max(imageRect.Left, left)),
+                Math.Max(0, Math.Min(imageRect.Bottom, bottom) - Math.Max(imageRect.Top, top)));
+        }
+
+        return GetOverlayScreenRect(overlay, imageRect, regionScale);
+    }
+
     private static Rect AnchorRectWidth(Rect origRect, double targetWidth, TextAlignment alignment, double safeLeft, double safeRight)
     {
         if (targetWidth <= origRect.Width + 0.5)
@@ -840,13 +924,18 @@ public class OCRPreview : Control
         return new Rect(x, origRect.Y, Math.Max(origRect.Width, clampedWidth), origRect.Height);
     }
 
-    private static Rect GetOverlayScreenRect(OCRTranslatedOverlay overlay, Rect imageRect, double regionScale)
+    private static Rect GetOverlayScreenRect(OCRTranslatedOverlay overlay, Rect imageRect, double regionScale, bool clipToImageBounds = true)
     {
         double left = imageRect.X + (overlay.Bounds.Left * regionScale);
         double top = imageRect.Y + (overlay.Bounds.Top * regionScale);
         double width = overlay.Bounds.Width * regionScale;
         double height = overlay.Bounds.Height * regionScale;
         Rect rect = new Rect(left, top, width, height).Inflate(new Thickness(2.5, 1.5));
+
+        if (!clipToImageBounds)
+        {
+            return rect;
+        }
 
         double clampedLeft = Math.Max(imageRect.Left, rect.Left);
         double clampedTop = Math.Max(imageRect.Top, rect.Top);
@@ -1539,10 +1628,35 @@ public class OCRPreview : Control
                     continue;
                 }
 
+                float rotationAngle = overlay.RotationAngle;
+                bool keepInsideRotatedRow = overlay.RotationFitBounds != null && MathF.Abs(rotationAngle) >= 3f;
+                OCRTranslatedOverlay fitOverlay = overlay;
+                if (MathF.Abs(rotationAngle) >= 3f)
+                {
+                    SKRect bounds = overlay.RotationFitBounds ?? overlay.Bounds;
+                    fitOverlay = overlay with
+                    {
+                        Bounds = bounds,
+                        RotationAngle = 0,
+                        IsSingleLine = true,
+                        SafeLeft = bounds.Left,
+                        SafeRight = bounds.Right
+                    };
+                }
+
                 Rect verticalSafeRect = GetOverlayVerticalSafeRect(overlay, overlays, imageRect, regionScale);
-                Rect rect = TryFitOverlayLayout(overlay, imageRect, regionScale, verticalSafeRect, Brushes.Transparent, out Rect fitted, out _)
+                Rect rect = TryFitOverlayLayout(fitOverlay, imageRect, regionScale, verticalSafeRect, Brushes.Transparent,
+                    keepInsideRotatedRow, out Rect fitted, out _)
                     ? fitted
-                    : GetOverlayScreenRect(overlay, imageRect, regionScale);
+                    : GetOverlayScreenRect(fitOverlay, imageRect, regionScale);
+                if (MathF.Abs(rotationAngle) >= 3f)
+                {
+                    SKRect rotationBounds = overlay.RotationFitBounds ?? overlay.Bounds;
+                    Point rotationCenter = new(
+                        imageRect.X + (rotationBounds.MidX * regionScale),
+                        imageRect.Y + (rotationBounds.MidY * regionScale));
+                    rect = GetRotatedRectBounds(rect, rotationAngle, rotationCenter);
+                }
                 if (rect.Contains(point))
                 {
                     return overlay;

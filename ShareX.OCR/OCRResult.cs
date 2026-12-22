@@ -33,6 +33,9 @@ namespace ShareX.OCR;
 public sealed record OCRTextRegion(SKPoint[] Points, string Text, float Score, IReadOnlyList<SKPoint[]>? LetterContours = null, bool IsCurved = false)
 {
     public SKRect Bounds { get; } = Geometry.GetBounds(Points);
+
+    // Direction in which the OCR recognizer read the rotated text, including a selected 180° correction.
+    public float? ReadingAngleDegrees { get; init; }
 }
 
 // Regions that sit side by side, joined in reading order. Height is the typical text height of the line.
