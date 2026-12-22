@@ -286,7 +286,7 @@ public class OCRPreview : Control
 
         IPen hoverPen = new Pen(new SolidColorBrush(accentColor), 1.5);
         IPen copiedPen = new Pen(new SolidColorBrush(accentColor), 2.5);
-        List<(OCRTranslatedOverlay Overlay, Rect Rect, FormattedText Text, CurvedTextPath? CurvedPath, float RotationAngle, Point RotationCenter)> items = new(renderableOverlays.Length);
+        List<(OCRTranslatedOverlay Overlay, Rect Rect, FormattedText Text, CurvedTextPath? CurvedPath, float RotationAngle, Point RotationCenter, double FittedFontSize)> items = new(renderableOverlays.Length);
         CurvedTextPath?[] curvedPaths = GetCachedCurvedTextPaths(renderableOverlays, imageRect, regionScale);
 
         for (int overlayIndex = 0; overlayIndex < renderableOverlays.Length; overlayIndex++)
@@ -324,15 +324,69 @@ public class OCRPreview : Control
 
             bool keepInsideRotatedRow = overlay.RotationFitBounds != null && MathF.Abs(rotationAngle) >= 3f;
             if (TryFitOverlayLayout(fitOverlay, imageRect, regionScale, verticalSafeRect, fgBrush,
-                keepInsideRotatedRow, out Rect rect, out FormattedText ft))
+                keepInsideRotatedRow, out Rect rect, out FormattedText ft, out double fittedFontSize))
             {
                 CurvedTextPath? curvedPath = curvedPaths[overlayIndex];
                 SKRect rotationBounds = overlay.RotationFitBounds ?? overlay.Bounds;
                 Point rotationCenter = new(
                     imageRect.X + (rotationBounds.MidX * regionScale),
                     imageRect.Y + (rotationBounds.MidY * regionScale));
-                items.Add((overlay, rect, ft, curvedPath, rotationAngle, rotationCenter));
+                items.Add((overlay, rect, ft, curvedPath, rotationAngle, rotationCenter, fittedFontSize));
             }
+        }
+
+        // Unify fitted font size across consecutive lines of the same paragraph when one long
+        // translated line had to shrink horizontally, so sibling lines never look mismatched.
+        for (int start = 0; start < items.Count;)
+        {
+            int end = start + 1;
+            while (end < items.Count && AreSameParagraphLines(items[end - 1], items[end]))
+            {
+                end++;
+            }
+
+            if (end - start >= 2)
+            {
+                double minFs = double.MaxValue;
+                double maxFs = 0;
+                int boldCount = 0;
+                for (int i = start; i < end; i++)
+                {
+                    minFs = Math.Min(minFs, items[i].FittedFontSize);
+                    maxFs = Math.Max(maxFs, items[i].FittedFontSize);
+                    if (items[i].Overlay.IsBold)
+                    {
+                        boldCount++;
+                    }
+                }
+
+                bool unifySize = maxFs - minFs >= 0.75 && minFs >= 1;
+                bool unifyWeight = end - start >= 3 && boldCount > 0 && boldCount < (end - start);
+                FontWeight unifiedWeight = (boldCount * 2) > (end - start) ? FontWeight.Bold : FontWeight.Normal;
+
+                if (unifySize || unifyWeight)
+                {
+                    for (int i = start; i < end; i++)
+                    {
+                        var it = items[i];
+                        double targetFs = unifySize ? minFs : it.FittedFontSize;
+                        FontWeight targetWeight = unifyWeight ? unifiedWeight : (it.Overlay.IsBold ? FontWeight.Bold : FontWeight.Normal);
+                        bool needsRebuild = (unifySize && it.FittedFontSize > minFs + 0.25) ||
+                            (unifyWeight && (it.Overlay.IsBold ? FontWeight.Bold : FontWeight.Normal) != targetWeight);
+                        if (needsRebuild)
+                        {
+                            IBrush fgBrush = new SolidColorBrush(it.Overlay.ForegroundColor);
+                            Typeface tf = new(FontFamily.Default, FontStyle.Normal, targetWeight);
+                            FlowDirection flow = it.Overlay.IsRightToLeft ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+                            double innerW = Math.Max(1, it.Rect.Width - 6);
+                            FormattedText unifiedFt = CreateOverlayText(it.Overlay.TranslatedText, targetFs, innerW, fgBrush, tf, flow, it.Overlay.Alignment);
+                            items[i] = (it.Overlay, it.Rect, unifiedFt, it.CurvedPath, it.RotationAngle, it.RotationCenter, targetFs);
+                        }
+                    }
+                }
+            }
+
+            start = end;
         }
 
         using (context.PushClip(new RoundedRect(imageRect, ImageCornerRadius)))
@@ -340,6 +394,11 @@ public class OCRPreview : Control
             // Draw all background patches first so a neighboring patch never clips adjacent text descenders.
             foreach (var item in items)
             {
+                if (item.Overlay.BackgroundPatch is { } patch && TryDrawInpaintedPatch(context, patch, imageRect, regionScale))
+                {
+                    continue;
+                }
+
                 IBrush bgBrush = CreateOverlayBackgroundBrush(item.Overlay, imageRect, regionScale);
                 if (item.Overlay.SelectionPolygons is { Count: > 0 } selectionPolygons)
                 {
@@ -364,7 +423,26 @@ public class OCRPreview : Control
 
             foreach (var item in items)
             {
-                double textY = item.Rect.Y + Math.Max(0, (item.Rect.Height - item.Text.Height) / 2.0);
+                bool isAllCapsSingleLine = IsAllCapsDisplayText(item.Overlay.TranslatedText) &&
+                    item.Text.Height > item.Rect.Height * 0.95;
+                double textY;
+                if (isAllCapsSingleLine)
+                {
+                    // Center the visible capital-letter band [capTop .. baseline] rather than the full
+                    // ascender+descender line box so large ALL-CAPS titles match the original letter height.
+                    double capHeight = item.Text.Baseline * 0.72;
+                    double capTopInText = item.Text.Baseline - capHeight;
+                    textY = item.Rect.Y + ((item.Rect.Height - capHeight) * 0.5) - capTopInText;
+                }
+                else
+                {
+                    // Allow slight negative vertical offset for single-line text whose Avalonia leading
+                    // box exceeds item.Rect.Height so visible ascenders/descenders stay centered.
+                    bool allowLeadingOverflow = item.Overlay.IsSingleLine && !item.Overlay.TranslatedText.Contains('\n');
+                    double rawOffset = (item.Rect.Height - item.Text.Height) / 2.0;
+                    textY = item.Rect.Y + (allowLeadingOverflow ? rawOffset : Math.Max(0, rawOffset));
+                }
+
                 if (item.CurvedPath is { } curvedPath)
                 {
                     DrawCurvedOverlayText(context, item.Overlay, curvedPath, regionScale);
@@ -378,7 +456,12 @@ public class OCRPreview : Control
                     using (PushRotation(context, item.RotationAngle, item.RotationCenter))
                     using (context.PushClip(item.Rect))
                     {
-                        context.DrawText(item.Text, new Point(item.Rect.X + 3, textY));
+                        Point origin = new(item.Rect.X + 3, textY);
+                        if (item.Overlay.OutlineColor is Color outlineColor)
+                        {
+                            DrawOutlinedText(context, item.Text, origin, outlineColor);
+                        }
+                        context.DrawText(item.Text, origin);
                     }
                 }
 
@@ -394,6 +477,69 @@ public class OCRPreview : Control
                 }
             }
         }
+    }
+
+    private static bool AreSameParagraphLines(
+        (OCRTranslatedOverlay Overlay, Rect Rect, FormattedText Text, CurvedTextPath? CurvedPath, float RotationAngle, Point RotationCenter, double FittedFontSize) prev,
+        (OCRTranslatedOverlay Overlay, Rect Rect, FormattedText Text, CurvedTextPath? CurvedPath, float RotationAngle, Point RotationCenter, double FittedFontSize) cur)
+    {
+        if (!prev.Overlay.IsSingleLine || !cur.Overlay.IsSingleLine ||
+            prev.Overlay.IsVerticalText || cur.Overlay.IsVerticalText ||
+            MathF.Abs(prev.RotationAngle) >= 3f || MathF.Abs(cur.RotationAngle) >= 3f)
+        {
+            return false;
+        }
+
+        float minBase = Math.Min(prev.Overlay.BaseFontSize, cur.Overlay.BaseFontSize);
+        float maxBase = Math.Max(prev.Overlay.BaseFontSize, cur.Overlay.BaseFontSize);
+        if (minBase <= 0f || maxBase > minBase * 1.08f)
+        {
+            return false;
+        }
+
+        double verticalGap = cur.Rect.Top - prev.Rect.Bottom;
+        double maxGap = Math.Max(prev.Rect.Height, cur.Rect.Height) * 1.1;
+        double leftDiff = Math.Abs(cur.Rect.Left - prev.Rect.Left);
+        return verticalGap >= -prev.Rect.Height * 0.35 && verticalGap <= maxGap &&
+            leftDiff <= Math.Max(14, minBase * 1.2);
+    }
+
+    private static bool TryDrawInpaintedPatch(DrawingContext context, OCRBackgroundPatch patch, Rect imageRect, double regionScale)
+    {
+        if (patch.Width <= 0 || patch.Height <= 0 || patch.BgraPixels.Length < patch.Width * patch.Height * 4)
+        {
+            return false;
+        }
+
+        using WriteableBitmap wb = new(
+            new PixelSize(patch.Width, patch.Height),
+            new Vector(96, 96),
+            Avalonia.Platform.PixelFormat.Bgra8888,
+            Avalonia.Platform.AlphaFormat.Premul);
+        using (Avalonia.Platform.ILockedFramebuffer fb = wb.Lock())
+        {
+            int srcStride = patch.Width * 4;
+            int dstStride = fb.RowBytes;
+            if (srcStride == dstStride)
+            {
+                System.Runtime.InteropServices.Marshal.Copy(patch.BgraPixels, 0, fb.Address, patch.BgraPixels.Length);
+            }
+            else
+            {
+                for (int y = 0; y < patch.Height; y++)
+                {
+                    System.Runtime.InteropServices.Marshal.Copy(patch.BgraPixels, y * srcStride, fb.Address + (y * dstStride), srcStride);
+                }
+            }
+        }
+
+        Rect destRect = new(
+            imageRect.X + (patch.SourceBounds.Left * regionScale),
+            imageRect.Y + (patch.SourceBounds.Top * regionScale),
+            patch.SourceBounds.Width * regionScale,
+            patch.SourceBounds.Height * regionScale);
+        context.DrawImage(wb, new Rect(0, 0, patch.Width, patch.Height), destRect);
+        return true;
     }
 
     private static IDisposable PushRotation(DrawingContext context, double angleDegrees, Point center)
@@ -622,7 +768,8 @@ public class OCRPreview : Control
         IBrush fgBrush,
         bool keepInsideRotatedRow,
         out Rect fittedRect,
-        out FormattedText formattedText)
+        out FormattedText formattedText,
+        out double fittedFontSize)
     {
         // A rotated row can have valid text coordinates whose unrotated rectangle
         // crosses the image edge. Clipping before rotation collapses its line length.
@@ -631,6 +778,7 @@ public class OCRPreview : Control
         {
             fittedRect = default;
             formattedText = null!;
+            fittedFontSize = 0;
             return false;
         }
 
@@ -649,6 +797,7 @@ public class OCRPreview : Control
                 : baseFontSize;
             fittedRect = origRect;
             formattedText = CreateOverlayText(" ", verticalFontSize, availableWidth, fgBrush, typeface, flow, alignment);
+            fittedFontSize = verticalFontSize;
             return true;
         }
 
@@ -695,6 +844,7 @@ public class OCRPreview : Control
             {
                 fittedRect = default;
                 formattedText = null!;
+                fittedFontSize = 0;
                 return false;
             }
 
@@ -705,18 +855,26 @@ public class OCRPreview : Control
 
             double maxAllowedHeight = keepInsideRotatedRow ? origRect.Height : Math.Max(origRect.Height, verticalSafeRect.Height);
             double maxWrappedTextHeight = Math.Max(1, maxAllowedHeight - 4);
+            bool isUnwrappedSingleLine = unwrapped.Width <= maxSingleLineWidth + 0.5;
+            bool unwrappedAllCaps = isUnwrappedSingleLine && IsAllCapsDisplayText(translatedText);
+            // Avalonia's FormattedText.Height includes ~33% line-box leading beyond visible glyphs.
+            // For an unwrapped single line, check visible ink height (~0.74 * Height, or 0.68 for ALL-CAPS)
+            // so normal single-line translations are not shrunk ~15-20% smaller than the source text.
+            double GetEffectiveHeight(FormattedText text) => unwrappedAllCaps ? text.Height * 0.68 :
+                isUnwrappedSingleLine ? text.Height * 0.76 : text.Height;
             int heightFitAttempts = keepInsideRotatedRow ? 6 : 3;
-            for (int attempt = 0; attempt < heightFitAttempts && singleFt.Height > maxWrappedTextHeight && fontSize > minFontSize; attempt++)
+            for (int attempt = 0; attempt < heightFitAttempts && GetEffectiveHeight(singleFt) > maxWrappedTextHeight && fontSize > minFontSize; attempt++)
             {
-                double fitScale = maxWrappedTextHeight / singleFt.Height;
+                double fitScale = maxWrappedTextHeight / GetEffectiveHeight(singleFt);
                 fontSize = Math.Max(minFontSize, fontSize * Math.Min(0.98, fitScale * 0.98));
                 singleFt = CreateOverlayText(translatedText, fontSize, innerWidth, fgBrush, typeface, flow, alignment);
             }
 
-            if (keepInsideRotatedRow && singleFt.Height > maxWrappedTextHeight + 0.5)
+            if (keepInsideRotatedRow && GetEffectiveHeight(singleFt) > maxWrappedTextHeight + 0.5)
             {
                 fittedRect = default;
                 formattedText = null!;
+                fittedFontSize = 0;
                 return false;
             }
 
@@ -724,13 +882,17 @@ public class OCRPreview : Control
             {
                 fittedRect = ShiftOverlayUp(origRect);
                 formattedText = singleFt;
+                fittedFontSize = fontSize;
                 return true;
             }
 
-            double targetHeight = Math.Min(maxAllowedHeight, Math.Max(origRect.Height, singleFt.Height + 4));
+            double targetHeight = isUnwrappedSingleLine
+                ? origRect.Height
+                : Math.Min(maxAllowedHeight, Math.Max(origRect.Height, GetEffectiveHeight(singleFt) + 4));
             rect = ExpandOverlayRectVertically(rect, origRect, verticalSafeRect, targetHeight);
             fittedRect = ShiftOverlayUp(rect);
             formattedText = singleFt;
+            fittedFontSize = fontSize;
             return true;
         }
 
@@ -762,7 +924,45 @@ public class OCRPreview : Control
 
         fittedRect = ShiftOverlayUp(rect);
         formattedText = ft;
+        fittedFontSize = fontSize;
         return true;
+    }
+
+    private static bool IsAllCapsDisplayText(string text)
+    {
+        if (string.IsNullOrEmpty(text) || text.Contains('\n'))
+        {
+            return false;
+        }
+
+        int letters = 0;
+        int uppers = 0;
+        foreach (Rune rune in text.EnumerateRunes())
+        {
+            if (Rune.IsLetter(rune))
+            {
+                letters++;
+                if (Rune.IsUpper(rune))
+                {
+                    uppers++;
+                }
+            }
+        }
+
+        return letters >= 2 && uppers == letters;
+    }
+
+    private static void DrawOutlinedText(DrawingContext context, FormattedText text, Point origin, Color outlineColor)
+    {
+        Geometry? geometry = text.BuildGeometry(origin);
+        if (geometry == null)
+        {
+            return;
+        }
+
+        double thickness = Math.Clamp(text.Height * 0.08, 1.5, 4.0);
+        Pen outlinePen = new(new SolidColorBrush(outlineColor), thickness, lineJoin: PenLineJoin.Round);
+        context.DrawGeometry(null, outlinePen, geometry);
     }
 
     private static Rect ShiftOverlayUp(Rect rect)
@@ -1646,7 +1846,7 @@ public class OCRPreview : Control
 
                 Rect verticalSafeRect = GetOverlayVerticalSafeRect(overlay, overlays, imageRect, regionScale);
                 Rect rect = TryFitOverlayLayout(fitOverlay, imageRect, regionScale, verticalSafeRect, Brushes.Transparent,
-                    keepInsideRotatedRow, out Rect fitted, out _)
+                    keepInsideRotatedRow, out Rect fitted, out _, out _)
                     ? fitted
                     : GetOverlayScreenRect(fitOverlay, imageRect, regionScale);
                 if (MathF.Abs(rotationAngle) >= 3f)

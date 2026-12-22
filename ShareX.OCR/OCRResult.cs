@@ -112,21 +112,31 @@ public sealed class OCRResult
         float medianH = Median(regions.Select(GetRegionLineHeight));
         float rowTolerance = Math.Max(6f, medianH * 0.55f);
 
+        // When a page or block is tilted at a shared angle (e.g. +20 deg), a long upper line's
+        // axis-aligned MidY can sit lower than a short line beneath its left end. Project centers
+        // onto the shared tilted reading frame so lines stay in true top-to-bottom reading order.
+        float? pageTiltDeg = GetSharedTiltAngleDegrees(regions);
+        float cosTilt = pageTiltDeg.HasValue ? MathF.Cos(pageTiltDeg.Value * (MathF.PI / 180f)) : 1f;
+        float sinTilt = pageTiltDeg.HasValue ? MathF.Sin(pageTiltDeg.Value * (MathF.PI / 180f)) : 0f;
+        float GetReadingY(OCRTextRegion r) => (-r.Bounds.MidX * sinTilt) + (r.Bounds.MidY * cosTilt);
+        float GetReadingX(OCRTextRegion r) => (r.Bounds.MidX * cosTilt) + (r.Bounds.MidY * sinTilt);
+
         List<List<OCRTextRegion>> groups = [];
         List<float> rowCenters = [];
 
-        foreach (OCRTextRegion region in regions.OrderBy(r => r.Bounds.MidY).ThenBy(r => r.Bounds.Left))
+        foreach (OCRTextRegion region in regions.OrderBy(GetReadingY).ThenBy(GetReadingX))
         {
-            float cy = region.Bounds.MidY;
+            float cy = GetReadingY(region);
             bool placed = false;
 
             for (int i = groups.Count - 1; i >= 0; i--)
             {
-                bool verticalMatch = MathF.Abs(cy - rowCenters[i]) <= rowTolerance || IsSameLine(groups[i], region);
+                bool verticalMatch = MathF.Abs(cy - rowCenters[i]) <= rowTolerance ||
+                    (!pageTiltDeg.HasValue && IsSameLine(groups[i], region));
                 if (verticalMatch && !HasHorizontalOverlap(groups[i], region))
                 {
                     groups[i].Add(region);
-                    rowCenters[i] = groups[i].Average(item => item.Bounds.MidY);
+                    rowCenters[i] = groups[i].Average(GetReadingY);
                     placed = true;
                     break;
                 }
@@ -147,6 +157,46 @@ public sealed class OCRResult
                 .Select(entry => entry.Line)
         ];
         return MarkParagraphs(lines);
+    }
+
+    private static float? GetSharedTiltAngleDegrees(IReadOnlyList<OCRTextRegion> regions)
+    {
+        if (regions.Count < 2)
+        {
+            return null;
+        }
+
+        List<float> angles = [];
+        foreach (OCRTextRegion region in regions)
+        {
+            float angle;
+            if (region.ReadingAngleDegrees is float explicitAngle)
+            {
+                angle = explicitAngle;
+            }
+            else if (region.Points.Length >= 4)
+            {
+                SKPoint edge = region.Points[1] - region.Points[0];
+                angle = MathF.Atan2(edge.Y, edge.X) * (180f / MathF.PI);
+            }
+            else
+            {
+                continue;
+            }
+
+            if (MathF.Abs(angle) is >= 5f and <= 75f)
+            {
+                angles.Add(angle);
+            }
+        }
+
+        if (angles.Count * 2 < regions.Count)
+        {
+            return null;
+        }
+
+        float medianAngle = Median(angles);
+        return angles.All(a => MathF.Abs(a - medianAngle) <= 15f) ? medianAngle : null;
     }
 
     private static List<OCRTextLine> GroupVerticalColumns(IReadOnlyList<OCRTextRegion> regions)

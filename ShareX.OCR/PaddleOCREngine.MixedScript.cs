@@ -47,7 +47,7 @@ public sealed partial class PaddleOCREngine
     private static string TrimOuterPunct(string token) =>
         token.Trim(',', '.', ';', ':', '!', '?', '"', '\'', '«', '»', '(', ')', '[', ']', '-', '–', '—');
 
-    private readonly record struct GapCropTask(int LineIndex, int RepStart, int RepEnd, char PrevChar, char NextChar, SKBitmap Crop);
+    private readonly record struct GapCropTask(int LineIndex, int RepStart, int RepEnd, char PrevChar, char NextChar, int GapX1, int GapX2, float BgLum, float CropMaxDiff, SKColor BgColor, int BgPadPx, SKBitmap Crop);
     private readonly record struct TokenRefineTask(int LineIndex, int Start, int End, string RawToken, string CoreToken, bool IsCjkPinyinContext, SKBitmap Crop);
     private readonly record struct LatinSpanTask(int LineIndex, int Start, int End, string OriginalSpan, SKBitmap Crop);
 
@@ -83,8 +83,8 @@ public sealed partial class PaddleOCREngine
 
                 int minGapNoSpace = Math.Max(16, (int)MathF.Round(crop.Height * 0.78f));
                 int minGapWithSpace = Math.Max(18, (int)MathF.Round(crop.Height * 0.85f));
-                int padPx = Math.Clamp(crop.Height / 7, 4, 6);
-                EstimateCropBackground(crop, out float bgLum, out float cropMaxDiff);
+                int bgPadPx = Math.Clamp(crop.Height / 3, 6, 12);
+                EstimateCropBackground(crop, out float bgLum, out float cropMaxDiff, out SKColor bgColor);
 
                 int prevIdx = -1;
                 for (int idx = 0; idx < txt.Length; idx++)
@@ -102,19 +102,23 @@ public sealed partial class PaddleOCREngine
                         int requiredGap = hasCtcSpace ? minGapWithSpace : minGapNoSpace;
                         if (x2 - x1 >= requiredGap && TryFindIsolatedGapInkBounds(crop, x1, x2, bgLum, cropMaxDiff, out int inkX1, out int inkX2))
                         {
-                            int cx1 = Math.Max(0, inkX1 - padPx);
-                            int cx2 = Math.Min(crop.Width, inkX2 + padPx + 1);
+                            int cx1 = Math.Max(0, inkX1);
+                            int cx2 = Math.Min(crop.Width, inkX2 + 1);
                             if (cx2 - cx1 >= 8)
                             {
-                                SKBitmap sub = ImageTensor.CropHorizontal(crop, cx1, cx2);
+                                SKBitmap sub = CropHorizontalWithBackgroundPad(crop, cx1, cx2, bgPadPx, bgColor);
                                 tempCrops.Add(sub);
-                                gapTasks.Add(new GapCropTask(lineI, prevIdx + 1, idx, txt[prevIdx], txt[idx], sub));
+                                gapTasks.Add(new GapCropTask(lineI, prevIdx + 1, idx, txt[prevIdx], txt[idx], x1, x2, bgLum, cropMaxDiff, bgColor, bgPadPx, sub));
                             }
                         }
                     }
 
                     prevIdx = idx;
                 }
+
+                // Recover word spaces that CTC dropped before opening punctuation or dashes (e.g. "мова(" or ")—")
+                // ONLY when the crop actually has a wide blank background gap between the two glyphs.
+                RecoverDroppedPunctuationSpaces(lineI, crop, det, bgLum, cropMaxDiff, byLine);
             }
 
             bool[] hasRecoveredCjkGap = new bool[crops.Length];
@@ -157,6 +161,12 @@ public sealed partial class PaddleOCREngine
                 TryGapPack(_thaiModelFolder, ref _thaiRecognizer, TextPostProcessor.HasThai, s => s, false);
                 TryGapPack(_greekModelFolder, ref _greekRecognizer, TextPostProcessor.HasGreek, s => s, false);
 
+                // Merge/expand Arabic gaps when eslav hallucinated a 1-char glyph (e.g. 'Ш', 'i', '1') inside or at the edge of the Arabic span.
+                if (_arabicRecognizer != null)
+                {
+                    RefineArabicGaps(crops, bestDetails, gapTasks, gapTexts);
+                }
+
                 for (int g = 0; g < gapTasks.Count; g++)
                 {
                     string? rawGap = gapTexts[g];
@@ -180,10 +190,62 @@ public sealed partial class PaddleOCREngine
                     hadRecoveredGap[gt.LineIndex] = true;
 
                     bool origHadGapSpace = gt.RepEnd > gt.RepStart;
-                    string prefixSpace = origHadGapSpace || gt.PrevChar is '(' or '[' or '"' or '«' ? (origHadGapSpace ? " " : string.Empty) : " ";
+                    string prefixSpace = gt.PrevChar is '(' or '[' or '"' or '«' ? string.Empty : " ";
                     string suffixSpace = origHadGapSpace && !(gt.NextChar is ')' or ']' or ';' or ':' or ',' or '.') ? " " : string.Empty;
                     string spliced = prefixSpace + clean + suffixSpace;
                     AddReplacement(byLine, gt.LineIndex, new TextReplacement(gt.RepStart, gt.RepEnd, spliced));
+
+                    // When an inline non-Latin/non-Cyrillic gap sits inside "( ... ; transliteration )",
+                    // eslav often reads the italic Latin transliteration after ';' as garbled Cyrillic
+                    // (e.g. "al-ида- агабіууа" for "al-luġa 'l-ʻarabiyya"). Re-read that span with latinRecognizer.
+                    if (latinRecognizer != null && gt.PrevChar == '(')
+                    {
+                        RecognizedLine det = bestDetails[gt.LineIndex];
+                        string txt = det.Text;
+                        int closeIdx = txt.IndexOf(')', gt.RepEnd);
+                        if (closeIdx > gt.RepEnd + 2 && closeIdx < txt.Length)
+                        {
+                            int spanStart = gt.RepEnd;
+                            if (txt[spanStart] is ';' or ',' or ':')
+                            {
+                                spanStart++;
+                            }
+                            while (spanStart < closeIdx && char.IsWhiteSpace(txt[spanStart]))
+                            {
+                                spanStart++;
+                            }
+
+                            if (closeIdx > spanStart + 1)
+                            {
+                                string origSpan = txt[spanStart..closeIdx];
+                                bool looksSuspicious = TextPostProcessor.HasCyrillic(origSpan) ||
+                                    TextPostProcessor.HasCorruptedLatinToken(origSpan) ||
+                                    origSpan.Contains('/', StringComparison.Ordinal);
+                                if (looksSuspicious)
+                                {
+                                    SKBitmap crop = crops[gt.LineIndex];
+                                    int padPx = Math.Clamp(crop.Height / 3, 6, 12);
+                                    int sx1 = Math.Clamp((int)MathF.Floor((det.Spans[spanStart].Start / det.ActiveSteps) * crop.Width), 0, crop.Width - 1);
+                                    int sx2 = Math.Clamp((int)MathF.Ceiling((det.Spans[closeIdx - 1].End / det.ActiveSteps) * crop.Width), sx1, crop.Width);
+                                    if (sx2 - sx1 >= 12)
+                                    {
+                                        using SKBitmap latCrop = CropHorizontalWithBackgroundPad(crop, sx1, sx2, padPx, gt.BgColor);
+                                        RecognizedLine latCand = latinRecognizer.RecognizeCrops([latCrop])[0];
+                                        string latText = latCand.Text.Trim().TrimStart(';', ',', ':').TrimEnd(')').Trim();
+                                        if (latCand.Score >= 0.85f &&
+                                            latText.Length >= 2 &&
+                                            TextPostProcessor.HasLatin(latText) &&
+                                            !TextPostProcessor.HasCyrillic(latText) &&
+                                            !TextPostProcessor.HasCorruptedLatinToken(latText))
+                                        {
+                                            string leadingSpace = spanStart > gt.RepEnd && txt[gt.RepEnd] is ';' or ',' or ':' ? " " : string.Empty;
+                                            AddReplacement(byLine, gt.LineIndex, new TextReplacement(spanStart, closeIdx, leadingSpace + latText));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -574,21 +636,260 @@ public sealed partial class PaddleOCREngine
         return s;
     }
 
-    private static void EstimateCropBackground(SKBitmap crop, out float bgLum, out float maxDiff)
+    private static void RecoverDroppedPunctuationSpaces(
+        int lineIndex,
+        SKBitmap crop,
+        RecognizedLine det,
+        float bgLum,
+        float cropMaxDiff,
+        Dictionary<int, List<TextReplacement>> byLine)
+    {
+        if (cropMaxDiff < 24f || crop.Height < 10)
+        {
+            return;
+        }
+
+        string txt = det.Text;
+        int minBlankCols = Math.Max(4, (int)MathF.Round(crop.Height * 0.22f));
+        float thresh = Math.Max(22f, cropMaxDiff * 0.28f);
+
+        for (int i = 1; i < txt.Length; i++)
+        {
+            char prev = txt[i - 1];
+            char curr = txt[i];
+            if (char.IsWhiteSpace(prev) || char.IsWhiteSpace(curr))
+            {
+                continue;
+            }
+
+            bool candidatePair =
+                (curr is '(' or '[' or '«' or '—' or '–' && (char.IsLetterOrDigit(prev) || prev is ')' or ']' or '»')) ||
+                (prev is '—' or '–' && (char.IsLetterOrDigit(curr) || curr is '(' or '[' or '«'));
+            if (!candidatePair)
+            {
+                continue;
+            }
+
+            int x1 = Math.Clamp((int)MathF.Floor((det.Spans[i - 1].Start / det.ActiveSteps) * crop.Width), 0, crop.Width - 1);
+            int x2 = Math.Clamp((int)MathF.Ceiling((det.Spans[i].End / det.ActiveSteps) * crop.Width), x1, crop.Width - 1);
+            if (x2 - x1 < minBlankCols + 2)
+            {
+                continue;
+            }
+
+            // Count the widest contiguous run of blank (background-only) columns strictly between the two glyphs.
+            int longestBlank = 0;
+            int currentBlank = 0;
+            bool seenLeftInk = false;
+            int bestBlankAfterInk = 0;
+            for (int x = x1; x <= x2; x++)
+            {
+                bool hasInk = false;
+                for (int y = 0; y < crop.Height; y++)
+                {
+                    SKColor c = crop.GetPixel(x, y);
+                    float lum = (0.299f * c.Red) + (0.587f * c.Green) + (0.114f * c.Blue);
+                    if (MathF.Abs(lum - bgLum) >= thresh)
+                    {
+                        hasInk = true;
+                        break;
+                    }
+                }
+
+                if (hasInk)
+                {
+                    if (seenLeftInk && currentBlank > bestBlankAfterInk)
+                    {
+                        bestBlankAfterInk = currentBlank;
+                    }
+                    seenLeftInk = true;
+                    currentBlank = 0;
+                }
+                else
+                {
+                    currentBlank++;
+                    if (currentBlank > longestBlank)
+                    {
+                        longestBlank = currentBlank;
+                    }
+                }
+            }
+
+            if (bestBlankAfterInk >= minBlankCols)
+            {
+                AddReplacement(byLine, lineIndex, new TextReplacement(i, i, " "));
+            }
+        }
+    }
+
+    private void RefineArabicGaps(
+        SKBitmap[] crops,
+        RecognizedLine[] bestDetails,
+        List<GapCropTask> gapTasks,
+        string?[] gapTexts)
+    {
+        if (_arabicRecognizer == null)
+        {
+            return;
+        }
+
+        static int CountArabic(string s) => s.Count(TextPostProcessor.IsArabic);
+
+        // 1. Merge adjacent Arabic gaps on the same line separated by 1-2 hallucinated non-punctuation chars (e.g. "لعربية i اللغة").
+        for (int g = 0; g + 1 < gapTasks.Count; g++)
+        {
+            string? t1 = gapTexts[g];
+            string? t2 = gapTexts[g + 1];
+            if (string.IsNullOrEmpty(t1) || string.IsNullOrEmpty(t2) ||
+                !TextPostProcessor.HasArabic(t1) || !TextPostProcessor.HasArabic(t2))
+            {
+                continue;
+            }
+
+            GapCropTask gt1 = gapTasks[g];
+            GapCropTask gt2 = gapTasks[g + 1];
+            if (gt1.LineIndex != gt2.LineIndex)
+            {
+                continue;
+            }
+
+            string txt = bestDetails[gt1.LineIndex].Text;
+            if (gt2.RepStart <= gt1.RepEnd)
+            {
+                continue;
+            }
+
+            string between = txt[gt1.RepEnd..gt2.RepStart].Trim();
+            if (between.Length is < 1 or > 2 || between.Any(ch => ch is '(' or ')' or '[' or ']' or ';' or ':' or ',' or '.' or '—' or '–'))
+            {
+                continue;
+            }
+
+            SKBitmap crop = crops[gt1.LineIndex];
+            if (!TryFindIsolatedGapInkBounds(crop, gt1.GapX1, gt2.GapX2, gt1.BgLum, gt1.CropMaxDiff, out int inkX1, out int inkX2))
+            {
+                continue;
+            }
+
+            int cx1 = Math.Max(0, inkX1);
+            int cx2 = Math.Min(crop.Width, inkX2 + 1);
+            if (cx2 - cx1 < 8)
+            {
+                continue;
+            }
+
+            using SKBitmap mergedCrop = CropHorizontalWithBackgroundPad(crop, cx1, cx2, gt1.BgPadPx, gt1.BgColor);
+            RecognizedLine cand = _arabicRecognizer.RecognizeCrops([mergedCrop])[0];
+            string normalized = cand.Text.Length > 0 ? TextPostProcessor.ReverseVisualRtlToLogical(cand.Text).Trim() : string.Empty;
+            if (cand.Score >= 0.80f && TextPostProcessor.HasArabic(normalized) && CountArabic(normalized) >= Math.Max(CountArabic(t1), CountArabic(t2)))
+            {
+                gapTasks[g] = gt1 with { RepEnd = gt2.RepEnd, NextChar = gt2.NextChar, GapX2 = gt2.GapX2 };
+                gapTexts[g] = normalized;
+                gapTexts[g + 1] = null;
+            }
+        }
+
+        // 2. Absorb a trailing 1-char eslav hallucination (e.g. 'Ш' or '1' before ';') when expanding yields strictly more Arabic letters.
+        for (int g = 0; g < gapTasks.Count; g++)
+        {
+            string? cur = gapTexts[g];
+            if (string.IsNullOrEmpty(cur) || !TextPostProcessor.HasArabic(cur))
+            {
+                continue;
+            }
+
+            GapCropTask gt = gapTasks[g];
+            RecognizedLine det = bestDetails[gt.LineIndex];
+            string txt = det.Text;
+            int idx = gt.RepEnd;
+            if (idx < 0 || idx >= txt.Length || !char.IsLetterOrDigit(txt[idx]))
+            {
+                continue;
+            }
+
+            // Only consider a single isolated/punctuation-bounded character, never the start of a multi-letter word.
+            bool isSingleCharToken = idx + 1 >= txt.Length || !char.IsLetterOrDigit(txt[idx + 1]);
+            if (!isSingleCharToken)
+            {
+                continue;
+            }
+
+            int nextNonSpace = idx + 1;
+            while (nextNonSpace < txt.Length && char.IsWhiteSpace(txt[nextNonSpace]))
+            {
+                nextNonSpace++;
+            }
+
+            if (nextNonSpace >= txt.Length || !(txt[nextNonSpace] is ';' or ')' or ']' or ',' or '.' or ':' or '—' or '–' or '-'))
+            {
+                continue;
+            }
+
+            SKBitmap crop = crops[gt.LineIndex];
+            int newX2 = Math.Clamp((int)MathF.Ceiling((det.Spans[nextNonSpace].Start / det.ActiveSteps) * crop.Width), 0, crop.Width);
+            if (newX2 <= gt.GapX2 || !TryFindIsolatedGapInkBounds(crop, gt.GapX1, newX2, gt.BgLum, gt.CropMaxDiff, out int inkX1, out int inkX2))
+            {
+                continue;
+            }
+
+            int cx1 = Math.Max(0, inkX1);
+            int cx2 = Math.Min(crop.Width, inkX2 + 1);
+            if (cx2 - cx1 < 8)
+            {
+                continue;
+            }
+
+            using SKBitmap expandedCrop = CropHorizontalWithBackgroundPad(crop, cx1, cx2, gt.BgPadPx, gt.BgColor);
+            RecognizedLine cand = _arabicRecognizer.RecognizeCrops([expandedCrop])[0];
+            string normalized = cand.Text.Length > 0 ? TextPostProcessor.ReverseVisualRtlToLogical(cand.Text).Trim() : string.Empty;
+            if (cand.Score >= 0.85f && TextPostProcessor.HasArabic(normalized) && CountArabic(normalized) > CountArabic(cur))
+            {
+                gapTasks[g] = gt with { RepEnd = nextNonSpace, NextChar = txt[nextNonSpace], GapX2 = newX2 };
+                gapTexts[g] = normalized;
+            }
+        }
+    }
+
+    private static SKBitmap CropHorizontalWithBackgroundPad(SKBitmap crop, int x1, int x2, int padPx, SKColor bgColor)
+    {
+        int width = x2 - x1;
+        int height = crop.Height;
+        SKBitmap padded = new(width + (padPx * 2), height, crop.ColorType, crop.AlphaType);
+        using SKCanvas canvas = new(padded);
+        canvas.Clear(bgColor);
+        canvas.DrawBitmap(crop, new SKRect(x1, 0, x2, height), new SKRect(padPx, 0, padPx + width, height));
+        return padded;
+    }
+
+    private static void EstimateCropBackground(SKBitmap crop, out float bgLum, out float maxDiff, out SKColor bgColor)
     {
         int w = crop.Width;
         int h = crop.Height;
         List<float> borderLums = new((w * 2) + 4);
+        List<byte> borderR = new((w * 2) + 4);
+        List<byte> borderG = new((w * 2) + 4);
+        List<byte> borderB = new((w * 2) + 4);
         for (int x = 0; x < w; x++)
         {
             SKColor top = crop.GetPixel(x, 0);
             SKColor bot = crop.GetPixel(x, h - 1);
             borderLums.Add((0.299f * top.Red) + (0.587f * top.Green) + (0.114f * top.Blue));
             borderLums.Add((0.299f * bot.Red) + (0.587f * bot.Green) + (0.114f * bot.Blue));
+            borderR.Add(top.Red);
+            borderR.Add(bot.Red);
+            borderG.Add(top.Green);
+            borderG.Add(bot.Green);
+            borderB.Add(top.Blue);
+            borderB.Add(bot.Blue);
         }
 
         borderLums.Sort();
-        bgLum = borderLums[borderLums.Count / 2];
+        borderR.Sort();
+        borderG.Sort();
+        borderB.Sort();
+        int mid = borderLums.Count / 2;
+        bgLum = borderLums[mid];
+        bgColor = new SKColor(borderR[mid], borderG[mid], borderB[mid]);
         maxDiff = 0f;
 
         int stepX = Math.Max(1, w / 64);
@@ -662,9 +963,14 @@ public sealed partial class PaddleOCREngine
             }
         }
 
-        // Skip any ink attached to the left boundary (prevChar's stroke) until we hit a blank separator.
-        int innerLeft = 0;
-        if (hasInk[0] || hasInk[1])
+        int gapLeftIdx = Math.Clamp(gapX1 - scanStart, 0, scanLen - 1);
+        int gapRightIdx = Math.Clamp(gapX2 - scanStart, 0, scanLen - 1);
+        int maxBoundarySkip = Math.Max(3, (int)MathF.Round(h * 0.35f));
+
+        // Skip any ink attached to the left CTC boundary (prevChar's stroke) until we hit a blank separator.
+        // Only walk when the boundary column itself has ink; otherwise gapLeftIdx is already in clean whitespace.
+        int innerLeft = gapLeftIdx;
+        if (hasInk[innerLeft])
         {
             while (innerLeft < scanLen && hasInk[innerLeft])
             {
@@ -672,13 +978,41 @@ public sealed partial class PaddleOCREngine
             }
         }
 
-        // Skip any ink attached to the right boundary (nextChar's stroke) until we hit a blank separator.
-        int innerRight = scanLen - 1;
-        if (hasInk[scanLen - 1] || hasInk[scanLen - 2])
+        // Skip any ink attached to the right CTC boundary (nextChar's stroke) until we hit a blank separator.
+        // Anchoring at gapRightIdx (rather than scanEnd) ensures thin punctuation like ';' is skipped
+        // without eating a thin rightmost glyph (like Arabic alif 'ا') when gapRightIdx is already blank.
+        int innerRight = gapRightIdx;
+        if (hasInk[innerRight])
         {
             while (innerRight >= 0 && hasInk[innerRight])
             {
                 innerRight--;
+            }
+        }
+
+        // If a boundary glyph (e.g. '(' or ';') touches cursive gap text (such as Arabic), the unbounded
+        // walk above can eat an entire connected word. Keep the gap start/end at the CTC boundary when
+        // the skipped run is wider than a single character overhang and there is still ink in the gap.
+        bool hasInteriorInk = false;
+        for (int i = innerLeft; i <= innerRight; i++)
+        {
+            if (hasInk[i])
+            {
+                hasInteriorInk = true;
+                break;
+            }
+        }
+
+        if (hasInteriorInk)
+        {
+            if (innerLeft - gapLeftIdx > maxBoundarySkip)
+            {
+                innerLeft = Math.Min(scanLen - 1, gapLeftIdx + 1);
+            }
+
+            if (gapRightIdx - innerRight > maxBoundarySkip)
+            {
+                innerRight = Math.Max(0, gapRightIdx - 1);
             }
         }
 

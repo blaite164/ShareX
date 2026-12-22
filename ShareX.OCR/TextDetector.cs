@@ -187,10 +187,10 @@ internal sealed class TextDetector : IDisposable
             if (sourceBitmap != null && pixelCount >= 120 && meanProb >= 0.60f && fillRatio < 0.56f && shortSide >= 12f)
             {
                 List<SKPoint> arcPoints = BuildScaledArcPoints(allPixels, probabilities, width, scaleX, scaleY);
-                SKBitmap? unwarped = TryUnwarpArcCrop(sourceBitmap, arcPoints, out SKPoint[][]? arcColumns);
+                SKBitmap? unwarped = TryUnwarpArcCrop(sourceBitmap, arcPoints, scaleX, scaleY, out SKPoint[][]? arcColumns, out SKPoint[]? ribbonOutline);
                 if (unwarped != null)
                 {
-                    SKPoint[]? outline = BuildArcTextOutline(arcPoints, scaleX, scaleY);
+                    SKPoint[]? outline = ribbonOutline ?? BuildArcTextOutline(arcPoints, scaleX, scaleY);
                     yield return new DetectedTextBox(box, unwarped, outline, arcColumns, IsCurved: true);
                     continue;
                 }
@@ -551,9 +551,16 @@ internal sealed class TextDetector : IDisposable
         return (edgePixels, allPixels, pixelCount, meanProb);
     }
 
-    private static SKBitmap? TryUnwarpArcCrop(SKBitmap sourceBitmap, List<SKPoint> points, out SKPoint[][]? arcColumns)
+    private static SKBitmap? TryUnwarpArcCrop(
+        SKBitmap sourceBitmap,
+        List<SKPoint> points,
+        float scaleX,
+        float scaleY,
+        out SKPoint[][]? arcColumns,
+        out SKPoint[]? ribbonOutline)
     {
         arcColumns = null;
+        ribbonOutline = null;
         int n = points.Count;
         if (n < 60 || sourceBitmap.Width < 16 || sourceBitmap.Height < 16 || sourceBitmap.BytesPerPixel < 4)
         {
@@ -692,9 +699,10 @@ internal sealed class TextDetector : IDisposable
                 double rLo = SortedPercentile(dk, 0.05);
                 double rHi = SortedPercentile(dk, 0.95);
                 binThicks.Add(rHi - rLo);
-                // Use the outer ink edge to keep the circle fit centered on caption text
-                // when the connected detector region also contains an object below it.
-                binMids.Add(SortedPercentile(dk, 0.85));
+                // On top arcs (centerBelow), use the outer radial band (0.85) so a connected object
+                // beneath the arc (like a person's head) cannot pull the arc inward off the letters.
+                // On bottom arcs, keep the true radial midpoint (0.50) so letter tops are not clipped.
+                binMids.Add(centerBelow ? SortedPercentile(dk, 0.85) : 0.5 * (rLo + rHi));
             }
         }
 
@@ -713,7 +721,7 @@ internal sealed class TextDetector : IDisposable
             return null;
         }
 
-        double halfH = Math.Clamp(medThick * 0.85, 10.0, Math.Min(rMid * 0.80, 180.0));
+        double halfH = Math.Clamp(medThick * 1.15, 10.0, Math.Min(rMid * 0.80, 180.0));
         double padA = (medThick * 0.9) / Math.Max(15.0, rMid);
         double arcLen = rMid * (aSpan + (2.0 * padA));
         int outH = Math.Clamp((int)Math.Round(2.0 * halfH * 1.5), 32, 256);
@@ -722,6 +730,36 @@ internal sealed class TextDetector : IDisposable
         double thetaBase = centerBelow ? aStart + aLo - padA : aStart + aHi + padA;
         double thetaDelta = (centerBelow ? 1.0 : -1.0) * (aSpan + (2.0 * padA));
         double vDir = centerBelow ? -1.0 : 1.0;
+
+        // Build a clean bent-rectangle ribbon directly from the fitted concentric arc so curved
+        // text selection looks like a smooth curved box and never wraps objects beneath the arc.
+        if (scaleX > 0f && scaleY > 0f)
+        {
+            double ribbonThick = centerBelow ? SortedPercentile(binThicks, 0.35) : medThick;
+            double ribbonHalfH = Math.Clamp(ribbonThick * (centerBelow ? 0.88 : 1.05), 6.0, Math.Min(rMid * 0.75, 160.0));
+            double ribbonCenterR = rMid + (ribbonThick * (centerBelow ? 0.38 : 0.16));
+            double ribbonPadA = (ribbonThick * 0.35) / Math.Max(15.0, rMid);
+            double ribbonBase = centerBelow ? aStart + aLo - ribbonPadA : aStart + aHi + ribbonPadA;
+            double ribbonDelta = (centerBelow ? 1.0 : -1.0) * (aSpan + (2.0 * ribbonPadA));
+            double outerR = ribbonCenterR + ribbonHalfH;
+            double innerR = Math.Max(2.0, ribbonCenterR - ribbonHalfH);
+            const int ribbonSteps = 28;
+            SKPoint[] ribbon = new SKPoint[(ribbonSteps + 1) * 2];
+            for (int s = 0; s <= ribbonSteps; s++)
+            {
+                double t = s / (double)ribbonSteps;
+                double ang = ribbonBase + (t * ribbonDelta);
+                double cosA = Math.Cos(ang);
+                double sinA = Math.Sin(ang);
+                float ox = (float)Math.Clamp(cx + (outerR * cosA), 0.0, sourceBitmap.Width - 1.0) / scaleX;
+                float oy = (float)Math.Clamp(cy + (outerR * sinA), 0.0, sourceBitmap.Height - 1.0) / scaleY;
+                float ix = (float)Math.Clamp(cx + (innerR * cosA), 0.0, sourceBitmap.Width - 1.0) / scaleX;
+                float iy = (float)Math.Clamp(cy + (innerR * sinA), 0.0, sourceBitmap.Height - 1.0) / scaleY;
+                ribbon[s] = new SKPoint(ox, oy);
+                ribbon[ribbon.Length - 1 - s] = new SKPoint(ix, iy);
+            }
+            ribbonOutline = ribbon;
+        }
 
         double[] colCos = new double[outW];
         double[] colSin = new double[outW];

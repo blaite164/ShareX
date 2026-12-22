@@ -692,7 +692,9 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
                     selectionPolygons,
                     b.IsVerticalText,
                     rotateImage,
-                    rotateImage ? null : b.RotationFitBounds));
+                    rotateImage ? null : b.RotationFitBounds,
+                    b.OutlineColor,
+                    rotateImage ? null : b.BackgroundPatch));
             }
 
             CachedTranslation entry = new(blocks, translatedSegments, overlays);
