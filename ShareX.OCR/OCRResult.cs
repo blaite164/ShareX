@@ -529,14 +529,38 @@ public sealed class OCRResult
 
     private static float GetNormalizedLineGap(OCRTextLine upper, OCRTextLine lower)
     {
-        float avgHeight = (upper.Height + lower.Height) * 0.5f;
-        if (avgHeight <= 0)
+        float refHeight = (upper.Height + lower.Height) * 0.5f;
+        if (refHeight <= 0)
         {
             return 0f;
         }
 
-        float centerGap = (lower.Bounds.MidY - upper.Bounds.MidY) - avgHeight;
-        return Math.Max(centerGap, 0f) / avgHeight;
+        // A wrapped continuation line with no uppercase letters has a shorter detected box
+        // (x-height instead of cap-height), which shifts its MidY down and shrinks avgHeight,
+        // artificially inflating the gap ratio. Use the taller line's height as reference.
+        if (lower.Height < upper.Height &&
+            upper.Height / Math.Max(1f, lower.Height) < ParagraphHeightRatio &&
+            StartsWithLowercaseLetter(lower.Text))
+        {
+            refHeight = upper.Height;
+        }
+
+        float centerGap = (lower.Bounds.MidY - upper.Bounds.MidY) - refHeight;
+        return Math.Max(centerGap, 0f) / refHeight;
+    }
+
+    private static bool StartsWithLowercaseLetter(string text)
+    {
+        foreach (char ch in text)
+        {
+            if (char.IsWhiteSpace(ch))
+            {
+                continue;
+            }
+            return char.IsLower(ch);
+        }
+
+        return false;
     }
 
     private static bool[] FindUniformPitchRuns(List<OCRTextLine> lines)

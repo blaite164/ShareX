@@ -695,12 +695,16 @@ public sealed partial class PaddleOCREngine : IDisposable
         }
 
         // Pass 6: Homoglyph repair and adaptive icon/noise filtering.
+        bool pageHasUkrainian = bestTexts.Any(t =>
+            TextPostProcessor.HasUniqueCyrillic(t) &&
+            t.IndexOfAny(['і', 'І', 'ї', 'Ї', 'є', 'Є', 'ґ', 'Ґ']) >= 0);
+
         for (int i = 0; i < bestTexts.Length; i++)
         {
             if (bestPacks[i] is "eslav" or "latin" or "v6_latin")
             {
                 bestTexts[i] = TextPostProcessor.RepairMixedScriptHomoglyphs(bestTexts[i]);
-                bestTexts[i] = TextPostProcessor.RepairStandaloneCyrillicConnectors(bestTexts[i]);
+                bestTexts[i] = TextPostProcessor.RepairStandaloneCyrillicConnectors(bestTexts[i], pageHasUkrainian);
             }
             bestTexts[i] = TextPostProcessor.NormalizeEllipsisArtifacts(bestTexts[i]).Trim();
         }

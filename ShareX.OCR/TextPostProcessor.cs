@@ -187,10 +187,49 @@ internal static partial class TextPostProcessor
             return true;
         }
 
+        // Cyrillic 'Ш'/'Щ' inside an uppercase word on small fonts is often misread by Latin-biased
+        // context as mixed-case vertical strokes ("Il", "Ill", "IIl", "lIl") between uppercase letters
+        // (e.g. "США" -> "CIlA" / "CIllA").
+        if (HasUppercaseBracketedIlCluster(token))
+        {
+            return true;
+        }
+
         return lower.Contains("cbk", StringComparison.Ordinal) ||
             lower.Contains("hcbk", StringComparison.Ordinal) ||
             lower.EndsWith("bka", StringComparison.Ordinal) ||
             lower.EndsWith("bko", StringComparison.Ordinal);
+    }
+
+    private static bool HasUppercaseBracketedIlCluster(string token)
+    {
+        for (int i = 1; i + 2 < token.Length; i++)
+        {
+            if (token[i] is not ('I' or 'l'))
+            {
+                continue;
+            }
+
+            int end = i;
+            bool hasUpperI = false;
+            bool hasLowerL = false;
+            while (end < token.Length && token[end] is 'I' or 'l')
+            {
+                if (token[end] == 'I') hasUpperI = true;
+                else hasLowerL = true;
+                end++;
+            }
+
+            if (hasUpperI && hasLowerL && (end - i) >= 2 &&
+                char.IsUpper(token[i - 1]) && end < token.Length && char.IsUpper(token[end]))
+            {
+                return true;
+            }
+
+            i = end;
+        }
+
+        return false;
     }
 
     public static bool IsPredominantlyLatinWithStrayCyrillic(string text)
@@ -402,9 +441,10 @@ internal static partial class TextPostProcessor
 
     // Converts stray standalone Latin 'y'/'i' between Cyrillic/numeric tokens into Ukrainian 'у'/'і'
     // when the line has unique Cyrillic context and no math/Latin adjacency.
-    public static string RepairStandaloneCyrillicConnectors(string text)
+    public static string RepairStandaloneCyrillicConnectors(string text, bool pageHasUkrainian = false)
     {
-        if (string.IsNullOrEmpty(text) || !HasUniqueCyrillic(text))
+        bool lineHasUniqueCyr = HasUniqueCyrillic(text);
+        if (string.IsNullOrEmpty(text) || (!lineHasUniqueCyr && !pageHasUkrainian))
         {
             return text;
         }
@@ -426,6 +466,24 @@ internal static partial class TextPostProcessor
             string tok = matches[i].Value;
             if (tok is not ("y" or "i"))
             {
+                continue;
+            }
+
+            if (!lineHasUniqueCyr)
+            {
+                // On a Ukrainian page, a standalone lowercase "i" between two capitalized names
+                // (e.g. YouTube collaboration "VladiSLAVE i Sygest - Sub") is the Ukrainian
+                // conjunction "і" ("and"), not English "I".
+                if (tok == "i" && i > 0 && i + 1 < matches.Count)
+                {
+                    string prevTok = matches[i - 1].Value;
+                    string nextTok = matches[i + 1].Value;
+                    if (prevTok.Length >= 2 && nextTok.Length >= 2 &&
+                        char.IsUpper(prevTok[0]) && char.IsUpper(nextTok[0]))
+                    {
+                        reps.Add(new TextReplacement(matches[i].Index, matches[i].Index + matches[i].Length, "\u0456"));
+                    }
+                }
                 continue;
             }
 

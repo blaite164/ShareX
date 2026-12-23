@@ -436,11 +436,23 @@ public class OCRPreview : Control
                 }
                 else
                 {
-                    // Allow slight negative vertical offset for single-line text whose Avalonia leading
-                    // box exceeds item.Rect.Height so visible ascenders/descenders stay centered.
+                    // Avalonia's FormattedText includes extra top leading above cap-height, so centering
+                    // the full line box places single-line glyphs noticeably below the original text.
+                    // Center the visible glyph band [capTop .. baseline + partial descender] instead.
                     bool allowLeadingOverflow = item.Overlay.IsSingleLine && !item.Overlay.TranslatedText.Contains('\n');
-                    double rawOffset = (item.Rect.Height - item.Text.Height) / 2.0;
-                    textY = item.Rect.Y + (allowLeadingOverflow ? rawOffset : Math.Max(0, rawOffset));
+                    if (allowLeadingOverflow && item.Text.Baseline > 0)
+                    {
+                        double capTopInText = item.Text.Baseline * 0.30;
+                        double descenderSpace = Math.Max(0, item.Text.Height - item.Text.Baseline);
+                        double visibleBottomInText = item.Text.Baseline + (descenderSpace * 0.35);
+                        double visibleCenterInText = (capTopInText + visibleBottomInText) * 0.5;
+                        textY = item.Rect.Y + (item.Rect.Height * 0.5) - visibleCenterInText;
+                    }
+                    else
+                    {
+                        double rawOffset = (item.Rect.Height - item.Text.Height) / 2.0;
+                        textY = item.Rect.Y + Math.Max(0, rawOffset);
+                    }
                 }
 
                 if (item.CurvedPath is { } curvedPath)
@@ -485,16 +497,35 @@ public class OCRPreview : Control
     {
         if (!prev.Overlay.IsSingleLine || !cur.Overlay.IsSingleLine ||
             prev.Overlay.IsVerticalText || cur.Overlay.IsVerticalText ||
-            MathF.Abs(prev.RotationAngle) >= 3f || MathF.Abs(cur.RotationAngle) >= 3f)
+            MathF.Abs(prev.RotationAngle - cur.RotationAngle) > 5f)
         {
             return false;
         }
 
         float minBase = Math.Min(prev.Overlay.BaseFontSize, cur.Overlay.BaseFontSize);
         float maxBase = Math.Max(prev.Overlay.BaseFontSize, cur.Overlay.BaseFontSize);
-        if (minBase <= 0f || maxBase > minBase * 1.08f)
+        if (minBase <= 0f || maxBase > minBase * 1.12f)
         {
             return false;
+        }
+
+        if (MathF.Abs(prev.RotationAngle) >= 3f)
+        {
+            double radians = prev.RotationAngle * Math.PI / 180.0;
+            double cos = Math.Cos(radians);
+            double sin = Math.Sin(radians);
+            double dx = cur.RotationCenter.X - prev.RotationCenter.X;
+            double dy = cur.RotationCenter.Y - prev.RotationCenter.Y;
+            double normalDelta = (-sin * dx) + (cos * dy);
+            double rotatedGap = normalDelta - ((prev.Rect.Height + cur.Rect.Height) * 0.5);
+            double maxRotatedGap = Math.Max(prev.Rect.Height, cur.Rect.Height) * 1.2;
+
+            // Compare left edges projected onto the shared baseline axis.
+            double prevLeftAxis = (prev.RotationCenter.X * cos) + (prev.RotationCenter.Y * sin) - (prev.Rect.Width * 0.5);
+            double curLeftAxis = (cur.RotationCenter.X * cos) + (cur.RotationCenter.Y * sin) - (cur.Rect.Width * 0.5);
+            double rotatedLeftDiff = Math.Abs(curLeftAxis - prevLeftAxis);
+            return rotatedGap >= -prev.Rect.Height * 0.35 && rotatedGap <= maxRotatedGap &&
+                rotatedLeftDiff <= Math.Max(18, minBase * 1.5);
         }
 
         double verticalGap = cur.Rect.Top - prev.Rect.Bottom;

@@ -271,7 +271,8 @@ public sealed partial class PaddleOCREngine
 
                 foreach (Match m in TextPostProcessor.NonWhitespaceRegex().Matches(txt))
                 {
-                    List<(int Start, int End)> slices = SplitTokenAcrossGaps(m.Index, m.Index + m.Length, lineReps);
+                    List<(int Start, int End)> slices = SplitSlicesByCompoundSeparators(
+                        txt, SplitTokenAcrossGaps(m.Index, m.Index + m.Length, lineReps));
                     foreach ((int sStart, int sEnd) in slices)
                     {
                         if (sEnd <= sStart)
@@ -569,6 +570,34 @@ public sealed partial class PaddleOCREngine
         return splits;
     }
 
+    private static List<(int Start, int End)> SplitSlicesByCompoundSeparators(string txt, List<(int Start, int End)> slices)
+    {
+        List<(int Start, int End)> result = [];
+        foreach ((int start, int end) in slices)
+        {
+            int cur = start;
+            for (int i = start; i < end; i++)
+            {
+                char ch = txt[i];
+                if (ch is '-' or '–' or '—' or '/')
+                {
+                    if (i > cur)
+                    {
+                        result.Add((cur, i));
+                    }
+                    cur = i + 1;
+                }
+            }
+
+            if (end > cur)
+            {
+                result.Add((cur, end));
+            }
+        }
+
+        return result;
+    }
+
     private static string PreserveOuterPunct(string rawToken, string replacement)
     {
         if (string.IsNullOrEmpty(rawToken) || string.IsNullOrEmpty(replacement))
@@ -662,17 +691,23 @@ public sealed partial class PaddleOCREngine
                 continue;
             }
 
+            bool isLetterToDigit = char.IsLetter(prev) && char.IsDigit(curr);
             bool candidatePair =
-                (curr is '(' or '[' or '«' or '—' or '–' && (char.IsLetterOrDigit(prev) || prev is ')' or ']' or '»')) ||
-                (prev is '—' or '–' && (char.IsLetterOrDigit(curr) || curr is '(' or '[' or '«'));
+                (curr is '(' or '[' or '«' or '—' or '–' or '|' && (char.IsLetterOrDigit(prev) || prev is ')' or ']' or '»')) ||
+                (prev is '—' or '–' or '|' or ',' && (char.IsLetterOrDigit(curr) || curr is '(' or '[' or '«')) ||
+                isLetterToDigit;
             if (!candidatePair)
             {
                 continue;
             }
 
+            int pairMinBlankCols = isLetterToDigit
+                ? Math.Max(minBlankCols + 1, (int)MathF.Round(crop.Height * 0.28f))
+                : minBlankCols;
+
             int x1 = Math.Clamp((int)MathF.Floor((det.Spans[i - 1].Start / det.ActiveSteps) * crop.Width), 0, crop.Width - 1);
             int x2 = Math.Clamp((int)MathF.Ceiling((det.Spans[i].End / det.ActiveSteps) * crop.Width), x1, crop.Width - 1);
-            if (x2 - x1 < minBlankCols + 2)
+            if (x2 - x1 < pairMinBlankCols + 2)
             {
                 continue;
             }
@@ -715,7 +750,7 @@ public sealed partial class PaddleOCREngine
                 }
             }
 
-            if (bestBlankAfterInk >= minBlankCols)
+            if (bestBlankAfterInk >= pairMinBlankCols)
             {
                 AddReplacement(byLine, lineIndex, new TextReplacement(i, i, " "));
             }
