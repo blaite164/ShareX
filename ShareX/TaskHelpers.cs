@@ -2062,8 +2062,9 @@ namespace ShareX
         {
             if (taskSettings == null) taskSettings = TaskSettings.GetDefaultTaskSettings();
 
+            OCROptions ocrOptions = taskSettings.CaptureSettingsReference.OCROptions;
             bool closedPreviousOCRWindow = false;
-            if (taskSettings.CaptureSettingsReference.OCROptions.ClosePreviousWindow)
+            if (!ocrOptions.Silent && ocrOptions.ClosePreviousWindow)
             {
                 closedPreviousOCRWindow = await ToolsIntegration.CloseOCRWindowsAsync();
             }

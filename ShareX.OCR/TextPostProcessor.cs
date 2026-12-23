@@ -23,7 +23,6 @@
 
 #endregion License Information (GPL v3)
 
-using SkiaSharp;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -58,6 +57,9 @@ internal static partial class TextPostProcessor
 
     [GeneratedRegex(@":\s+([\\/])")]
     private static partial Regex PathColonSpaceRegex();
+
+    [GeneratedRegex(@"[A-Za-z0-9\u0660-\u0669]+(?:[./:-][A-Za-z0-9\u0660-\u0669]+)*")]
+    private static partial Regex EmbeddedLtrRunRegex();
 
     [GeneratedRegex(@"\.+\u2026|\u2026\.+")]
     private static partial Regex MixedEllipsisRegex();
@@ -288,7 +290,7 @@ internal static partial class TextPostProcessor
 
         string reversed = new(chars);
 
-        return Regex.Replace(reversed, @"[A-Za-z0-9]+(?:[./:-][A-Za-z0-9]+)*", match =>
+        return EmbeddedLtrRunRegex().Replace(reversed, static match =>
         {
             char[] run = match.Value.ToCharArray();
             Array.Reverse(run);
@@ -472,7 +474,7 @@ internal static partial class TextPostProcessor
             if (!lineHasUniqueCyr)
             {
                 // On a Ukrainian page, a standalone lowercase "i" between two capitalized names
-                // (e.g. YouTube collaboration "VladiSLAVE i Sygest - Sub") is the Ukrainian
+                // (e.g. "ArtistA i ArtistB") is the Ukrainian
                 // conjunction "і" ("and"), not English "I".
                 if (tok == "i" && i > 0 && i + 1 < matches.Count)
                 {
@@ -720,12 +722,26 @@ internal static partial class TextPostProcessor
         }
 
         StringBuilder sb = new(text);
+        int lastStart = int.MaxValue;
+        int lastZeroLenStart = -1;
         foreach (TextReplacement rep in replacements.OrderByDescending(r => r.Start).ThenByDescending(r => r.End))
         {
-            if (rep.Start >= 0 && rep.End >= rep.Start && rep.End <= sb.Length)
+            if (rep.Start < 0 || rep.End < rep.Start || rep.End > sb.Length)
             {
-                sb.Remove(rep.Start, rep.End - rep.Start);
-                sb.Insert(rep.Start, rep.Value);
+                continue;
+            }
+
+            if (rep.End > lastStart || (rep.Start == rep.End && rep.Start == lastZeroLenStart))
+            {
+                continue;
+            }
+
+            sb.Remove(rep.Start, rep.End - rep.Start);
+            sb.Insert(rep.Start, rep.Value);
+            lastStart = rep.Start;
+            if (rep.Start == rep.End)
+            {
+                lastZeroLenStart = rep.Start;
             }
         }
 

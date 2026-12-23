@@ -150,7 +150,7 @@
     </Window.Styles>
 
         <Grid Background="{DynamicResource ShareX.Brush.Background.Main}">
-            <Grid x:Name="ContentGrid" Margin="12" ColumnDefinitions="*,12,420">
+            <Grid x:Name="ContentGrid" Margin="12" ColumnDefinitions="*,12,420" IsEnabled="{Binding !IsEditingTranslation}">
                 <Border Grid.Column="0" Classes="ocr-canvas">
                     <Grid>
                         <toolControls:OCRPreview x:Name="ImagePreview"
@@ -408,6 +408,7 @@
                                     <TextBlock Text="{Binding APIKeyStatusText}"
                                                FontSize="12"
                                                Foreground="{DynamicResource ShareX.Brush.Text.Secondary}"
+                                               TextWrapping="Wrap"
                                                IsVisible="{Binding IsAPIKeyChecking}"/>
                                 </StackPanel>
                             </StackPanel>

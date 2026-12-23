@@ -1690,18 +1690,6 @@
   <data name="OCRWindow_Provider_unexpected_response" xml:space="preserve">
     <value>Не вдалося прочитати відповідь від {0}. Сервіс може бути тимчасово недоступним або змінити формат відповіді. Спробуйте ще раз або виберіть іншого провайдера.</value>
   </data>
-  <data name="OCRWindow_TranslationError_QuotaExceeded" xml:space="preserve">
-    <value>Вичерпано ліміт перекладу для {0}. Перевірте тариф провайдера або спробуйте знову після скидання ліміту.</value>
-  </data>
-  <data name="OCRWindow_TranslationError_RateLimited" xml:space="preserve">
-    <value>{0} отримав забагато запитів на переклад. Зачекайте трохи й спробуйте знову.</value>
-  </data>
-  <data name="OCRWindow_TranslationError_RequestRejected" xml:space="preserve">
-    <value>{0} не зміг обробити запит. Перевірте API-ключ, обліковий запис, текст, цільову мову та налаштування моделі.</value>
-  </data>
-  <data name="OCRWindow_TranslationError_ServiceUnavailable" xml:space="preserve">
-    <value>Не вдалося зв’язатися з {0} або сервіс тимчасово недоступний. Перевірте інтернет-з’єднання або спробуйте пізніше.</value>
-  </data>
   <data name="OCRWindow_Refresh_models" xml:space="preserve">
     <value>Оновити список моделей</value>
   </data>
@@ -1737,6 +1725,18 @@
   </data>
   <data name="OCRWindow_Translate_to_0" xml:space="preserve">
     <value>Перекласти на {0}</value>
+  </data>
+  <data name="OCRWindow_TranslationError_QuotaExceeded" xml:space="preserve">
+    <value>Вичерпано ліміт перекладу для {0}. Перевірте тариф провайдера або спробуйте знову після скидання ліміту.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RateLimited" xml:space="preserve">
+    <value>{0} отримав забагато запитів на переклад. Зачекайте трохи й спробуйте знову.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_RequestRejected" xml:space="preserve">
+    <value>{0} не зміг обробити запит. Перевірте API-ключ, обліковий запис, текст, цільову мову та налаштування моделі.</value>
+  </data>
+  <data name="OCRWindow_TranslationError_ServiceUnavailable" xml:space="preserve">
+    <value>Не вдалося зв’язатися з {0} або сервіс тимчасово недоступний. Перевірте інтернет-з’єднання або спробуйте пізніше.</value>
   </data>
   <data name="OCRWindow_Translation_provider" xml:space="preserve">
     <value>Провайдер</value>

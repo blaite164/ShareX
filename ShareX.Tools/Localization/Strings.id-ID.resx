@@ -1636,6 +1636,15 @@ Jalur file: {0}</value>
   <data name="OCRWindow_API_key" xml:space="preserve">
     <value>Kunci API</value>
   </data>
+  <data name="OCRWindow_API_key_checking" xml:space="preserve">
+    <value>Memeriksa kunci API...</value>
+  </data>
+  <data name="OCRWindow_API_key_connected" xml:space="preserve">
+    <value>Terhubung</value>
+  </data>
+  <data name="OCRWindow_API_key_invalid" xml:space="preserve">
+    <value>Kunci API tidak valid</value>
+  </data>
   <data name="OCRWindow_API_key_missing" xml:space="preserve">
     <value>Kunci API belum diatur. Buka pengaturan terjemahan untuk menambahkan kunci Anda.</value>
   </data>

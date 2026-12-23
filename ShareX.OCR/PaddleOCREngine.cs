@@ -26,7 +26,6 @@
 using Microsoft.ML.OnnxRuntime;
 using SkiaSharp;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace ShareX.OCR;
 
@@ -109,6 +108,8 @@ public sealed partial class PaddleOCREngine : IDisposable
 
     public PaddleOCREngine(string modelsFolder)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(modelsFolder);
+
         DetectionModelFolder = TryFindModelFolder(modelsFolder, DetectionModelNames, HasDetectorFiles)
             ?? Path.Combine(modelsFolder, BuiltInDetectionModelName);
         string? eslavFolder = TryFindModelFolder(modelsFolder, EslavModelNames, TextRecognizer.HasModelFiles);
@@ -155,12 +156,8 @@ public sealed partial class PaddleOCREngine : IDisposable
         _ = _detector.Detect(detectorImage);
 
         WarmUpRecognizer(_eslavRecognizer);
-        WarmUpRecognizer(_cjkRecognizer);
         WarmUpRecognizer(GetOptionalRecognizer(_latinModelFolder, ref _latinRecognizer));
-        if (_cjkRecognizer == null)
-        {
-            WarmUpRecognizer(GetOptionalRecognizer(_cjkModelFolder, ref _cjkRecognizer));
-        }
+        WarmUpRecognizer(Volatile.Read(ref _cjkRecognizer) ?? GetOptionalRecognizer(_cjkModelFolder, ref _cjkRecognizer));
     }
 
     private static void WarmUpRecognizer(TextRecognizer? recognizer)
@@ -222,7 +219,7 @@ public sealed partial class PaddleOCREngine : IDisposable
             if (field == null)
             {
                 using SessionOptions options = CreateSessionOptions();
-                field = new TextRecognizer(folder, options);
+                Volatile.Write(ref field, new TextRecognizer(folder, options));
             }
             return field;
         }
@@ -247,47 +244,45 @@ public sealed partial class PaddleOCREngine : IDisposable
         using SKImage paddedImage = SKImage.FromBitmap(padded);
 
         List<DetectedTextBox> detected = _detector.DetectWithCurves(paddedImage, padded);
-        List<SKPoint[]> boxes;
-        List<SKPoint[]?> outlines;
-        List<SKPoint[][]?> arcColumns;
-        List<SKBitmap?> preCropped;
-        List<bool> curvedRegions;
-        if (detected.Count == 0)
-        {
-            float left = Math.Max(0, EdgePadding - 4);
-            float top = Math.Max(0, EdgePadding - 4);
-            float right = Math.Min(padded.Width, padded.Width - EdgePadding + 4);
-            float bottom = Math.Min(padded.Height, padded.Height - EdgePadding + 4);
-            boxes = [[new SKPoint(left, top), new SKPoint(right, top), new SKPoint(right, bottom), new SKPoint(left, bottom)]];
-            outlines = [null];
-            arcColumns = [null];
-            preCropped = [null];
-            curvedRegions = [false];
-        }
-        else
-        {
-            List<DetectedTextBox> split = SplitMergedColumnBoxes(paddedImage, detected);
-            boxes = new List<SKPoint[]>(split.Count);
-            outlines = new List<SKPoint[]?>(split.Count);
-            arcColumns = new List<SKPoint[][]?>(split.Count);
-            preCropped = new List<SKBitmap?>(split.Count);
-            curvedRegions = new List<bool>(split.Count);
-            foreach (DetectedTextBox item in split)
-            {
-                boxes.Add(item.Box);
-                outlines.Add(item.OutlinePoints);
-                arcColumns.Add(item.ArcColumns);
-                preCropped.Add(item.PreCropped);
-                curvedRegions.Add(item.IsCurved);
-            }
-        }
-
-        SKBitmap[] crops = new SKBitmap[boxes.Count];
-        bool[] isRotated = new bool[boxes.Count];
-        float[] angles = new float[boxes.Count];
+        List<SKBitmap?> preCropped = [];
+        SKBitmap?[]? crops = null;
 
         try
         {
+            List<SKPoint[]> boxes;
+            List<SKPoint[]?> outlines;
+            List<bool> curvedRegions;
+            if (detected.Count == 0)
+            {
+                float left = Math.Max(0, EdgePadding - 4);
+                float top = Math.Max(0, EdgePadding - 4);
+                float right = Math.Min(padded.Width, padded.Width - EdgePadding + 4);
+                float bottom = Math.Min(padded.Height, padded.Height - EdgePadding + 4);
+                boxes = [[new SKPoint(left, top), new SKPoint(right, top), new SKPoint(right, bottom), new SKPoint(left, bottom)]];
+                outlines = [null];
+                preCropped.Add(null);
+                curvedRegions = [false];
+            }
+            else
+            {
+                List<DetectedTextBox> split = SplitMergedColumnBoxes(paddedImage, detected);
+                boxes = new List<SKPoint[]>(split.Count);
+                outlines = new List<SKPoint[]?>(split.Count);
+                curvedRegions = new List<bool>(split.Count);
+                foreach (DetectedTextBox item in split)
+                {
+                    boxes.Add(item.Box);
+                    outlines.Add(item.OutlinePoints);
+                    preCropped.Add(item.PreCropped);
+                    curvedRegions.Add(item.IsCurved);
+                }
+                detected.Clear();
+            }
+
+            crops = new SKBitmap?[boxes.Count];
+            bool[] isRotated = new bool[boxes.Count];
+            float[] angles = new float[boxes.Count];
+
             for (int i = 0; i < boxes.Count; i++)
             {
                 if (preCropped[i] is { } curvedCrop)
@@ -304,23 +299,32 @@ public sealed partial class PaddleOCREngine : IDisposable
                 }
             }
 
+            SKBitmap[] readyCrops = Array.ConvertAll(crops, static c => c!);
             if (_eslavRecognizer != null)
             {
-                return RecognizeMultilingual(bitmap.Width, bitmap.Height, scale, boxes, outlines, arcColumns, curvedRegions, crops, isRotated, angles, minScore);
+                return RecognizeMultilingual(bitmap.Width, bitmap.Height, scale, boxes, outlines, curvedRegions, readyCrops, isRotated, angles, minScore);
             }
 
-            return RecognizeSinglePack(_cjkRecognizer!, bitmap.Width, bitmap.Height, scale, boxes, outlines, arcColumns, curvedRegions, crops, isRotated, angles, minScore);
+            return RecognizeSinglePack(_cjkRecognizer!, bitmap.Width, bitmap.Height, scale, boxes, outlines, curvedRegions, readyCrops, isRotated, angles, minScore);
         }
         finally
         {
+            foreach (DetectedTextBox item in detected)
+            {
+                item.PreCropped?.Dispose();
+            }
+
             foreach (SKBitmap? extra in preCropped)
             {
                 extra?.Dispose();
             }
 
-            foreach (SKBitmap? crop in crops)
+            if (crops != null)
             {
-                crop?.Dispose();
+                foreach (SKBitmap? crop in crops)
+                {
+                    crop?.Dispose();
+                }
             }
         }
     }
@@ -332,7 +336,6 @@ public sealed partial class PaddleOCREngine : IDisposable
         float scale,
         List<SKPoint[]> boxes,
         List<SKPoint[]?> outlines,
-        List<SKPoint[][]?> arcColumns,
         List<bool> curvedRegions,
         SKBitmap[] crops,
         bool[] isRotated,
@@ -376,8 +379,8 @@ public sealed partial class PaddleOCREngine : IDisposable
                 SKPoint[] points = outlines[i] is { Length: >= 8 } outline
                     ? UnmapPoints(outline, EdgePadding, scale, origWidth, origHeight)
                     : mappedBox;
-                bool isCurved = curvedRegions[i] || arcColumns[i] != null;
-                points = ExpandTrailingPunctuationOutline(points, text, isCurved, origWidth, origHeight);
+                bool isCurved = curvedRegions[i];
+                points = ExpandTrailingPunctuationOutline(points, text, isCurved, flippedForReading[i], origWidth, origHeight);
                 float? readingAngle = isRotated[i]
                     ? NormalizeReadingAngle(angles[i] + (flippedForReading[i] ? 180f : 0f))
                     : null;
@@ -397,7 +400,6 @@ public sealed partial class PaddleOCREngine : IDisposable
         float scale,
         List<SKPoint[]> boxes,
         List<SKPoint[]?> outlines,
-        List<SKPoint[][]?> arcColumns,
         List<bool> curvedRegions,
         SKBitmap[] crops,
         bool[] isRotated,
@@ -427,7 +429,7 @@ public sealed partial class PaddleOCREngine : IDisposable
             for (int i = 0; i < eslavDetails.Length; i++)
             {
                 RecognizedLine det = eslavDetails[i];
-                if (IsLikelySmallSquareIcon(boxes[i], crops[i], det.Text, det.Text, det.Score, angles[i], hasReliableEslav, medianReliableEslavHeight, greekEslav))
+                if (IsLikelySmallSquareIcon(boxes[i], det.Text, det.Text, det.Score, angles[i], hasReliableEslav, medianReliableEslavHeight, greekEslav))
                 {
                     continue;
                 }
@@ -553,7 +555,7 @@ public sealed partial class PaddleOCREngine : IDisposable
                 float score = bestDetails[i].Score;
                 float aspect = crops[i].Width / Math.Max(1f, crops[i].Height);
                 bool hasLargeGap = !hadRecoveredGap[i] && HasLargeCtcGap(eslavDetails[i]);
-                if (IsLikelySmallSquareIcon(boxes[i], crops[i], txt, eslavDetails[i].Text, score, angles[i], hasReliableAfterLatin, medianReliableAfterLatinHeight, greekAfterLatin))
+                if (IsLikelySmallSquareIcon(boxes[i], txt, eslavDetails[i].Text, score, angles[i], hasReliableAfterLatin, medianReliableAfterLatinHeight, greekAfterLatin))
                 {
                     continue;
                 }
@@ -614,6 +616,7 @@ public sealed partial class PaddleOCREngine : IDisposable
         }
 
         // Pass 5b: Direct Greek upgrade when partial Greek letters appeared in eslav/latin/v6.
+        bool[] triedGreek = new bool[crops.Length];
         if (_greekModelFolder != null)
         {
             List<int> greekHints = [];
@@ -622,6 +625,7 @@ public sealed partial class PaddleOCREngine : IDisposable
                 if (TextPostProcessor.HasGreek(bestTexts[i]))
                 {
                     greekHints.Add(i);
+                    triedGreek[i] = true;
                 }
             }
 
@@ -639,7 +643,7 @@ public sealed partial class PaddleOCREngine : IDisposable
             string txt = bestTexts[i];
             float score = bestDetails[i].Score;
             float aspect = crops[i].Width / Math.Max(1f, crops[i].Height);
-            if (IsLikelySmallSquareIcon(boxes[i], crops[i], txt, eslavDetails[i].Text, score, angles[i], hasReliableAfterLatin, medianReliableAfterLatinHeight, greekAfterLatin))
+            if (IsLikelySmallSquareIcon(boxes[i], txt, eslavDetails[i].Text, score, angles[i], hasReliableAfterLatin, medianReliableAfterLatinHeight, greekAfterLatin))
             {
                 continue;
             }
@@ -651,7 +655,7 @@ public sealed partial class PaddleOCREngine : IDisposable
             if (!resolvedKnownScript && !hadRecoveredGap[i] &&
                 (txt.Length == 0 ||
                  score < 0.85f ||
-                 HasLargeCtcGap(eslavDetails[i]) ||
+                 HasLargeCtcGap(bestDetails[i]) ||
                  (txt.Length <= 2 && aspect >= 2.2f && score < 0.94f)))
             {
                 unresolvedIndices.Add(i);
@@ -667,14 +671,15 @@ public sealed partial class PaddleOCREngine : IDisposable
                 string? folder,
                 ref TextRecognizer? field,
                 Func<char, bool> isNativeChar,
-                Func<string, string> normalize)
+                Func<string, string> normalize,
+                bool[]? alreadyTried = null)
             {
                 if (folder == null)
                 {
                     return;
                 }
 
-                List<int> pending = [.. unresolvedIndices.Where(i => !matchedNative[i])];
+                List<int> pending = [.. unresolvedIndices.Where(i => !matchedNative[i] && (alreadyTried == null || !alreadyTried[i]))];
                 if (pending.Count == 0)
                 {
                     return;
@@ -691,7 +696,7 @@ public sealed partial class PaddleOCREngine : IDisposable
             TryScriptPack("korean", _koreanModelFolder, ref _koreanRecognizer, TextPostProcessor.IsKorean, s => s.Normalize(NormalizationForm.FormC));
             TryScriptPack("devanagari", _devanagariModelFolder, ref _devanagariRecognizer, TextPostProcessor.IsDevanagari, s => s);
             TryScriptPack("thai", _thaiModelFolder, ref _thaiRecognizer, TextPostProcessor.IsThai, s => s);
-            TryScriptPack("greek", _greekModelFolder, ref _greekRecognizer, TextPostProcessor.IsGreek, s => s);
+            TryScriptPack("greek", _greekModelFolder, ref _greekRecognizer, TextPostProcessor.IsGreek, s => s, triedGreek);
         }
 
         // Pass 6: Homoglyph repair and adaptive icon/noise filtering.
@@ -724,7 +729,7 @@ public sealed partial class PaddleOCREngine : IDisposable
             }
 
             int cropH = crops[i].Height;
-            if (IsLikelySmallSquareIcon(boxes[i], crops[i], text, eslavDetails[i].Text, score, angles[i], hasReliableBox, medianReliableHeight, pageHasMultiCharGreek) ||
+            if (IsLikelySmallSquareIcon(boxes[i], text, eslavDetails[i].Text, score, angles[i], hasReliableBox, medianReliableHeight, pageHasMultiCharGreek) ||
                 IsVisualRowIcon(boxes, crops, bestTexts, bestDetails, i, hasReliableBox, medianReliableHeight) ||
                 IsRepeatingGeometricNoise(text, score, isRotated[i], hasReliableBox))
             {
@@ -742,8 +747,8 @@ public sealed partial class PaddleOCREngine : IDisposable
             SKPoint[] points = outlines[i] is { Length: >= 8 } outline
                 ? UnmapPoints(outline, EdgePadding, scale, origWidth, origHeight)
                 : mappedBox;
-            bool isCurved = curvedRegions[i] || arcColumns[i] != null;
-            points = ExpandTrailingPunctuationOutline(points, text, isCurved, origWidth, origHeight);
+            bool isCurved = curvedRegions[i];
+            points = ExpandTrailingPunctuationOutline(points, text, isCurved, flippedForReading[i], origWidth, origHeight);
             float? readingAngle = isRotated[i]
                 ? NormalizeReadingAngle(angles[i] + (flippedForReading[i] ? 180f : 0f))
                 : null;
@@ -763,7 +768,7 @@ public sealed partial class PaddleOCREngine : IDisposable
         RecognizedLine[] details,
         bool[] flippedForReading)
     {
-        List<(int CropIndex, SKBitmap BandCrop, bool IsFlipped)> bandCandidates = [];
+        List<(int CropIndex, SKBitmap? BandCrop, bool IsFlipped)> bandCandidates = [];
 
         try
         {
@@ -797,7 +802,7 @@ public sealed partial class PaddleOCREngine : IDisposable
                 return;
             }
 
-            SKBitmap[] candBitmaps = [.. bandCandidates.Select(static c => c.BandCrop)];
+            SKBitmap[] candBitmaps = [.. bandCandidates.Select(static c => c.BandCrop!)];
             RecognizedLine[] candDetails = recognizer.RecognizeCrops(candBitmaps);
 
             Dictionary<int, int> bestByCrop = [];
@@ -826,12 +831,12 @@ public sealed partial class PaddleOCREngine : IDisposable
             foreach ((int idx, int bestK) in bestByCrop)
             {
                 crops[idx].Dispose();
-                crops[idx] = bandCandidates[bestK].BandCrop;
+                crops[idx] = bandCandidates[bestK].BandCrop!;
                 if (bandCandidates[bestK].IsFlipped)
                 {
                     flippedForReading[idx] = !flippedForReading[idx];
                 }
-                bandCandidates[bestK] = (idx, null!, false);
+                bandCandidates[bestK] = (idx, null, false);
                 details[idx] = candDetails[bestK];
             }
         }
@@ -934,7 +939,7 @@ public sealed partial class PaddleOCREngine : IDisposable
         RecognizedLine[] details)
     {
         List<int> candidates = [];
-        List<SKBitmap> cleanedCrops = [];
+        List<SKBitmap?> cleanedCrops = [];
 
         try
         {
@@ -957,7 +962,7 @@ public sealed partial class PaddleOCREngine : IDisposable
                 return;
             }
 
-            RecognizedLine[] rescanned = recognizer.RecognizeCrops(cleanedCrops);
+            RecognizedLine[] rescanned = recognizer.RecognizeCrops([.. cleanedCrops.Select(static c => c!)]);
             for (int k = 0; k < candidates.Count; k++)
             {
                 int idx = candidates[k];
@@ -971,8 +976,8 @@ public sealed partial class PaddleOCREngine : IDisposable
                 if (cand.Score >= orig.Score + 0.04f)
                 {
                     crops[idx].Dispose();
-                    crops[idx] = cleanedCrops[k];
-                    cleanedCrops[k] = null!;
+                    crops[idx] = cleanedCrops[k]!;
+                    cleanedCrops[k] = null;
                     details[idx] = cand;
                 }
             }
@@ -1086,7 +1091,7 @@ public sealed partial class PaddleOCREngine : IDisposable
             return flippedForReading;
         }
 
-        SKBitmap[] flippedCrops = new SKBitmap[flipIndices.Count];
+        SKBitmap?[] flippedCrops = new SKBitmap?[flipIndices.Count];
         try
         {
             for (int k = 0; k < flipIndices.Count; k++)
@@ -1094,7 +1099,7 @@ public sealed partial class PaddleOCREngine : IDisposable
                 flippedCrops[k] = ImageTensor.Rotate180(crops[flipIndices[k]]);
             }
 
-            RecognizedLine[] flippedDetails = recognizer.RecognizeCrops(flippedCrops);
+            RecognizedLine[] flippedDetails = recognizer.RecognizeCrops([.. flippedCrops.Select(static c => c!)]);
             for (int k = 0; k < flipIndices.Count; k++)
             {
                 int idx = flipIndices[k];
@@ -1110,8 +1115,8 @@ public sealed partial class PaddleOCREngine : IDisposable
                     }
 
                     crops[idx].Dispose();
-                    crops[idx] = flippedCrops[k];
-                    flippedCrops[k] = null!;
+                    crops[idx] = flippedCrops[k]!;
+                    flippedCrops[k] = null;
                     details[idx] = flipped;
                     flippedForReading[idx] = true;
                 }
@@ -1147,8 +1152,37 @@ public sealed partial class PaddleOCREngine : IDisposable
 
     private static bool OverlapsAny(TextReplacement rep, List<TextReplacement> existing)
     {
+        bool repZero = rep.Start == rep.End;
         foreach (TextReplacement other in existing)
         {
+            bool otherZero = other.Start == other.End;
+            if (repZero && otherZero)
+            {
+                if (rep.Start == other.Start)
+                {
+                    return true;
+                }
+                continue;
+            }
+
+            if (repZero)
+            {
+                if (other.Start < rep.Start && rep.Start < other.End)
+                {
+                    return true;
+                }
+                continue;
+            }
+
+            if (otherZero)
+            {
+                if (rep.Start < other.Start && other.Start < rep.End)
+                {
+                    return true;
+                }
+                continue;
+            }
+
             if (rep.Start < other.End && other.Start < rep.End)
             {
                 return true;
@@ -1261,6 +1295,7 @@ public sealed partial class PaddleOCREngine : IDisposable
         SKPoint[] points,
         string text,
         bool isCurved,
+        bool flippedReadingDirection,
         int imageWidth,
         int imageHeight)
     {
@@ -1302,15 +1337,18 @@ public sealed partial class PaddleOCREngine : IDisposable
         float extension = isTrailingDash
             ? Math.Clamp(lineHeight * 1.25f, 4f, 30f)
             : Math.Clamp(lineHeight * 0.15f, 2f, 6f);
-        float offsetX = axisX / axisLength * extension;
-        float offsetY = axisY / axisLength * extension;
+        float direction = flippedReadingDirection ? -1f : 1f;
+        float offsetX = axisX / axisLength * extension * direction;
+        float offsetY = axisY / axisLength * extension * direction;
         SKPoint[] expanded = (SKPoint[])points.Clone();
-        expanded[1] = new SKPoint(
-            Math.Clamp(expanded[1].X + offsetX, 0f, imageWidth - 1f),
-            Math.Clamp(expanded[1].Y + offsetY, 0f, imageHeight - 1f));
-        expanded[2] = new SKPoint(
-            Math.Clamp(expanded[2].X + offsetX, 0f, imageWidth - 1f),
-            Math.Clamp(expanded[2].Y + offsetY, 0f, imageHeight - 1f));
+        int idxA = flippedReadingDirection ? 0 : 1;
+        int idxB = flippedReadingDirection ? 3 : 2;
+        expanded[idxA] = new SKPoint(
+            Math.Clamp(expanded[idxA].X + offsetX, 0f, imageWidth - 1f),
+            Math.Clamp(expanded[idxA].Y + offsetY, 0f, imageHeight - 1f));
+        expanded[idxB] = new SKPoint(
+            Math.Clamp(expanded[idxB].X + offsetX, 0f, imageWidth - 1f),
+            Math.Clamp(expanded[idxB].Y + offsetY, 0f, imageHeight - 1f));
         return expanded;
     }
 

@@ -73,6 +73,7 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
     private string _deepLAPIKey = string.Empty;
     private OCRAIProvider _selectedAIProvider;
     private bool _isUpdatingModels;
+    private string? _translationKeyBeforeEdit;
 
     public IReadOnlyList<OCRTranslationLanguage> TargetLanguages => OCRTranslationService.SupportedLanguages;
     public IReadOnlyList<OCRTranslationProvider> TranslationProviders { get; } = Enum.GetValues<OCRTranslationProvider>();
@@ -176,6 +177,7 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
     private string _resultText = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasError))]
     private string _errorMessage = string.Empty;
 
     public Func<Task<byte[]?>>? SelectRegionRequested { get; set; }
@@ -492,6 +494,7 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void EditTranslation()
     {
+        _translationKeyBeforeEdit = GetTranslationCacheKey();
         IsAPIKeyVisible = false;
         ModelRefreshStatus = string.Empty;
         IsEditingTranslation = true;
@@ -506,7 +509,9 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
         ModelRefreshStatus = string.Empty;
         IsEditingTranslation = false;
         SaveOptions();
-        if (TranslateEnabled && _lastResult != null && !IsBusy)
+        bool settingsChanged = !string.Equals(_translationKeyBeforeEdit, GetTranslationCacheKey(), StringComparison.Ordinal);
+        _translationKeyBeforeEdit = null;
+        if (TranslateEnabled && _lastResult != null && !IsBusy && (settingsChanged || TranslatedOverlays == null))
         {
             _ = ApplyTranslationAsync(copyIfAutoCopy: false);
         }
@@ -531,6 +536,8 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
         string cacheKey = GetAPIKeyVerificationCacheKey(OCRTranslationProvider.AI, provider, apiKey);
 
         CancelAPIKeyValidation();
+        CancellationTokenSource cts = new();
+        _apiKeyValidationCts = cts;
         IsRefreshingModels = true;
         ModelRefreshStatus = string.Empty;
         ApiKeyStatus = OCRAPIKeyValidationState.Checking;
@@ -538,7 +545,12 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
 
         try
         {
-            IReadOnlyList<OCRAIModelOption> fetched = await OCRTranslationService.FetchAIModelsAsync(provider, apiKey);
+            IReadOnlyList<OCRAIModelOption> fetched = await OCRTranslationService.FetchAIModelsAsync(provider, apiKey, cts.Token);
+            if (cts.IsCancellationRequested)
+            {
+                return;
+            }
+
             _sessionAIModels[provider] = fetched;
             _verifiedAPIKeys.Add(cacheKey);
 
@@ -551,10 +563,14 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
                 ApiKeyStatusMessage = string.Empty;
             }
         }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+        }
         catch (Exception ex)
         {
             _verifiedAPIKeys.Remove(cacheKey);
-            if (SelectedProvider == OCRTranslationProvider.AI &&
+            if (!cts.IsCancellationRequested &&
+                SelectedProvider == OCRTranslationProvider.AI &&
                 _selectedAIProvider == provider &&
                 string.Equals(GetActiveAIKey(provider), apiKey, StringComparison.Ordinal))
             {
@@ -565,6 +581,11 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
         }
         finally
         {
+            if (ReferenceEquals(_apiKeyValidationCts, cts))
+            {
+                _apiKeyValidationCts = null;
+            }
+            cts.Dispose();
             IsRefreshingModels = false;
         }
     }
@@ -777,6 +798,7 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
 
         if (_translationCache.TryGetValue(cacheKey, out CachedTranslation? cached))
         {
+            ErrorMessage = string.Empty;
             TranslatedOverlays = cached.Overlays;
             ResultText = OCRTranslationOverlayBuilder.BuildTextFromBlocks(
                 cached.Blocks, cached.TranslatedSegments, SingleLine, SeparateParagraphs);
@@ -791,7 +813,6 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
         _translationCts = cts;
         IsTranslating = true;
         ErrorMessage = string.Empty;
-        OnPropertyChanged(nameof(HasError));
 
         OCRTranslationRequest? request = null;
 
@@ -820,13 +841,41 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
                 _sourceSkBitmap = decoded;
             }
 
-            IReadOnlyList<OCRTranslationBlock> blocks = OCRTranslationOverlayBuilder.BuildBlocks(
-                _lastResult,
-                _sourceSkBitmap,
-                SelectedTargetLanguage.Code);
+            OCRResult ocrResult = _lastResult;
+            string targetLang = SelectedTargetLanguage.Code;
+            SKBitmap? bitmapCopy = _sourceSkBitmap?.Copy();
+            IReadOnlyList<OCRTranslationBlock> blocks;
+            try
+            {
+                blocks = await Task.Run(() => OCRTranslationOverlayBuilder.BuildBlocks(ocrResult, bitmapCopy, targetLang), cts.Token);
+            }
+            finally
+            {
+                bitmapCopy?.Dispose();
+            }
+
+            if (cts.IsCancellationRequested || version != _recognitionVersion || !TranslateEnabled)
+            {
+                return;
+            }
+
             if (blocks.Count == 0)
             {
                 return;
+            }
+
+            if (_rotatedSourceImage == null && blocks.Any(b => b.RotateImage) && _sourceImageData.Length > 0)
+            {
+                byte[] snapshot = _sourceImageData;
+                Bitmap? rotated = await Task.Run(() => CreateCounterClockwiseRotatedPreview(snapshot), cts.Token);
+                if (cts.IsCancellationRequested || version != _recognitionVersion || !TranslateEnabled)
+                {
+                    rotated?.Dispose();
+                    return;
+                }
+                _rotatedSourceImage?.Dispose();
+                _rotatedSourceImage = rotated;
+                OnPropertyChanged(nameof(PreviewImage));
             }
 
             IReadOnlyList<string> translatedSegments = await OCRTranslationService.TranslateContextualBatchAsync(
@@ -847,8 +896,8 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
             for (int i = 0; i < blocks.Count; i++)
             {
                 OCRTranslationBlock b = blocks[i];
-                string translated = OCRTranslationOverlayBuilder.NormalizeRepeatedDashes(
-                    i < translatedSegments.Count ? translatedSegments[i] : b.OriginalText);
+                string rawTranslated = i < translatedSegments.Count ? (translatedSegments[i] ?? string.Empty) : b.OriginalText;
+                string translated = OCRTranslationOverlayBuilder.NormalizeRepeatedDashes(rawTranslated);
                 float translationFontScale = OCRTranslationOverlayBuilder.GetTranslationFontScale(b.OriginalText, translated);
                 bool rotateImage = b.RotateImage && _rotatedSourceImage != null && _sourceSkBitmap != null;
                 float imageWidth = _sourceSkBitmap?.Width ?? 0;
@@ -881,7 +930,6 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
                     rotateImage ? rotatedImageWidth : b.SafeRight,
                     b.BackgroundGradient,
                     gradientBounds,
-                    rotateImage ? null : b.LetterContours,
                     gradientStart,
                     gradientEnd,
                     b.SkipOverlay || (b.RotateImage && !rotateImage),
@@ -939,7 +987,7 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
     {
         string providerExtra = SelectedProvider switch
         {
-            OCRTranslationProvider.DeepL => ComputeKeyFingerprint(_deepLAPIKey),
+            OCRTranslationProvider.DeepL => $"{ComputeKeyFingerprint(_deepLAPIKey)}|{_options.DeepLCustomURL?.Trim()}",
             OCRTranslationProvider.AI => $"{_selectedAIProvider}|{GetActiveAIModelId()}|{ComputeKeyFingerprint(GetActiveAIKey())}",
             _ => string.Empty
         };
@@ -1076,14 +1124,15 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
         {
             using MemoryStream stream = new(imageData, writable: false);
             Bitmap preview = new(stream);
-            SourceImage?.Dispose();
-            _rotatedSourceImage?.Dispose();
+            Bitmap? oldSource = SourceImage;
+            Bitmap? oldRotated = _rotatedSourceImage;
             _rotatedSourceImage = null;
             SourceImage = preview;
-            _rotatedSourceImage = CreateCounterClockwiseRotatedPreview(imageData);
             OnPropertyChanged(nameof(PreviewImage));
+            oldSource?.Dispose();
+            oldRotated?.Dispose();
 
-            // Skia bitmap is decoded lazily off the UI thread only if translation overlays are needed.
+            // Skia bitmap and rotated preview are decoded lazily off the UI thread only when needed.
             _sourceSkBitmap?.Dispose();
             _sourceSkBitmap = null;
             OnPropertyChanged(nameof(CanSearchImage));
@@ -1112,7 +1161,12 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
         }
 
         using SKImage image = SKImage.FromBitmap(rotated);
-        using SKData encoded = image.Encode(SKEncodedImageFormat.Png, 100);
+        using SKData? encoded = image.Encode(SKEncodedImageFormat.Png, 100);
+        if (encoded == null || encoded.Size <= 0)
+        {
+            return null;
+        }
+
         using MemoryStream rotatedStream = new(encoded.ToArray(), writable: false);
         return new Bitmap(rotatedStream);
     }
@@ -1128,8 +1182,13 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
         ++_recognitionVersion;
         CancelTranslation();
         CancelAPIKeyValidation();
-        SourceImage?.Dispose();
-        _rotatedSourceImage?.Dispose();
+        Bitmap? oldSource = SourceImage;
+        Bitmap? oldRotated = _rotatedSourceImage;
+        _rotatedSourceImage = null;
+        SourceImage = null;
+        OnPropertyChanged(nameof(PreviewImage));
+        oldSource?.Dispose();
+        oldRotated?.Dispose();
         _sourceSkBitmap?.Dispose();
         _sourceSkBitmap = null;
     }

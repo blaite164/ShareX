@@ -1636,6 +1636,15 @@ Ruta del archivo: {0}</value>
   <data name="OCRWindow_API_key" xml:space="preserve">
     <value>Clave de API</value>
   </data>
+  <data name="OCRWindow_API_key_checking" xml:space="preserve">
+    <value>Comprobando clave de API...</value>
+  </data>
+  <data name="OCRWindow_API_key_connected" xml:space="preserve">
+    <value>Conectado</value>
+  </data>
+  <data name="OCRWindow_API_key_invalid" xml:space="preserve">
+    <value>Clave de API no válida</value>
+  </data>
   <data name="OCRWindow_API_key_missing" xml:space="preserve">
     <value>La clave de API no está configurada. Abra la configuración de traducción para añadir su clave.</value>
   </data>

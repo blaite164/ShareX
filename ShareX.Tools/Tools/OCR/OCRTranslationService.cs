@@ -23,7 +23,6 @@
 
 #endregion License Information (GPL v3)
 
-using ShareX.HelpersLib;
 using System.Globalization;
 using System.Net;
 using System.Text;
@@ -308,18 +307,6 @@ public static partial class OCRTranslationService
 
     // Keep paragraph lines together for context. Multi-column rows use protected cell boundaries
     // so the contextual translation can be restored to the original boxes without guessing by width.
-    public static Task<IReadOnlyList<string>> TranslateContextualBatchAsync(
-        IReadOnlyList<string> segments,
-        IReadOnlyList<bool> startsParagraph,
-        IReadOnlyList<float> layoutWeights,
-        OCRTranslationRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(segments);
-        return TranslateContextualBatchAsync(segments, startsParagraph, layoutWeights,
-            new bool[segments.Count], new bool[segments.Count], request, cancellationToken);
-    }
-
     public static async Task<IReadOnlyList<string>> TranslateContextualBatchAsync(
         IReadOnlyList<string> segments,
         IReadOnlyList<bool> startsParagraph,
@@ -499,8 +486,8 @@ public static partial class OCRTranslationService
         int[] markerPositions = new int[markers.Count];
         for (int i = 0; i < markers.Count; i++)
         {
-            int position = translated.IndexOf(markers[i], StringComparison.Ordinal);
-            if (position < 0 || translated.IndexOf(markers[i], position + markers[i].Length, StringComparison.Ordinal) >= 0)
+            int position = translated.IndexOf(markers[i], StringComparison.OrdinalIgnoreCase);
+            if (position < 0 || translated.IndexOf(markers[i], position + markers[i].Length, StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 return false;
             }
@@ -590,6 +577,7 @@ public static partial class OCRTranslationService
     private static string[] SplitTranslationByLayout(string translated, IReadOnlyList<float> layoutWeights)
     {
         string[] output = new string[layoutWeights.Count];
+        Array.Fill(output, string.Empty);
         string normalized = Regex.Replace(translated.Trim(), @"\s+", " ");
         if (normalized.Length == 0)
         {

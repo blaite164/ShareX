@@ -33,6 +33,7 @@ using Avalonia.Threading;
 using ShareX.AvaloniaUI.Theming;
 using ShareX.OCR;
 using ShareX.Tools.Controls;
+using ShareX.Tools.Infrastructure;
 
 namespace ShareX.Tools;
 
@@ -43,7 +44,9 @@ public partial class OCRWindow : Window
     private readonly OCRViewModel _viewModel;
     private readonly OCRRegionCaptureHandler _selectRegion;
     private readonly OCROptions _options;
+    private readonly Action<OCROptions>? _optionsChanged;
     private bool _windowPlacementApplied;
+    private bool _isClosed;
 
     public string Result => _viewModel.Result;
 
@@ -62,6 +65,7 @@ public partial class OCRWindow : Window
     {
         _selectRegion = selectRegion;
         _options = options;
+        _optionsChanged = optionsChanged;
         _viewModel = new OCRViewModel(imageData, options, recognize, optionsChanged, aiOptions);
         DataContext = _viewModel;
         InitializeComponent();
@@ -80,7 +84,14 @@ public partial class OCRWindow : Window
         ApplySavedWindowState();
         Opened += OnOpened;
         Closing += (_, _) => SaveWindowState();
-        Closed += (_, _) => _viewModel.Dispose();
+        Closed += (_, _) =>
+        {
+            _isClosed = true;
+            _viewModel.SelectRegionRequested = null;
+            _viewModel.SelectImageRequested = null;
+            _viewModel.CopyTextRequested = null;
+            _viewModel.Dispose();
+        };
         Resized += (_, _) => SaveNormalWindowBounds();
         PositionChanged += (_, _) => SaveNormalWindowBounds();
     }
@@ -158,6 +169,8 @@ public partial class OCRWindow : Window
         {
             _options.ResultPanelWidth = Math.Round(resultPanelWidth);
         }
+
+        _optionsChanged?.Invoke(_options);
     }
 
     // The normal size and position are kept while the window moves, so a maximized window restores to them next time.
@@ -176,7 +189,14 @@ public partial class OCRWindow : Window
     {
         _windowPlacementApplied = true;
         Opened -= OnOpened;
-        await _viewModel.StartAsync();
+        try
+        {
+            await _viewModel.StartAsync();
+        }
+        catch (Exception ex)
+        {
+            ToolsDiagnostics.ReportWarning(nameof(OCRWindow), "Failed to start OCR window.", ex);
+        }
     }
 
     private async Task<byte[]?> SelectRegionAsync()
@@ -195,10 +215,13 @@ public partial class OCRWindow : Window
         }
         finally
         {
-            Opacity = previousOpacity;
-            Show();
-            WindowState = previousState == WindowState.Minimized ? WindowState.Normal : previousState;
-            Activate();
+            if (!_isClosed)
+            {
+                Opacity = previousOpacity;
+                Show();
+                WindowState = previousState == WindowState.Minimized ? WindowState.Normal : previousState;
+                Activate();
+            }
         }
     }
 

@@ -1636,6 +1636,15 @@
   <data name="OCRWindow_API_key" xml:space="preserve">
     <value>API キー</value>
   </data>
+  <data name="OCRWindow_API_key_checking" xml:space="preserve">
+    <value>API キーを確認中...</value>
+  </data>
+  <data name="OCRWindow_API_key_connected" xml:space="preserve">
+    <value>接続済み</value>
+  </data>
+  <data name="OCRWindow_API_key_invalid" xml:space="preserve">
+    <value>無効な API キー</value>
+  </data>
   <data name="OCRWindow_API_key_missing" xml:space="preserve">
     <value>API キーが設定されていません。翻訳設定を開いてキーを追加してください。</value>
   </data>

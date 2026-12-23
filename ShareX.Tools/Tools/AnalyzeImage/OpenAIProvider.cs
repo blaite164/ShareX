@@ -190,9 +190,9 @@ namespace ShareX.Tools
 
             string url;
 
-            if (!string.IsNullOrEmpty(CustomURL))
+            if (!string.IsNullOrWhiteSpace(CustomURL))
             {
-                url = CustomURL;
+                url = CustomURL.Trim();
             }
             else
             {
@@ -201,18 +201,18 @@ namespace ShareX.Tools
 
             string path = "/v1/responses";
 
-            if (!url.EndsWith(path))
+            if (!url.EndsWith(path, StringComparison.OrdinalIgnoreCase))
             {
                 url = URLHelpers.CombineURL(url, path);
             }
 
-            url = OCRTranslationService.ValidateEndpointUrl(url);
+            url = EndpointSecurityHelper.ValidateEndpointUrl(url);
 
             using HttpRequestMessage httpRequest = new(HttpMethod.Post, url)
             {
                 Content = content
             };
-            httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", APIKey);
+            httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", APIKey?.Trim());
 
             using HttpResponseMessage response = await httpClient.SendAsync(httpRequest);
             response.EnsureSuccessStatusCode();

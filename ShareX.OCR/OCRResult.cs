@@ -30,7 +30,7 @@ namespace ShareX.OCR;
 
 // One detected piece of text. Points are the corners of its box in image coordinates: top-left, top-right,
 // bottom-right, bottom-left.
-public sealed record OCRTextRegion(SKPoint[] Points, string Text, float Score, IReadOnlyList<SKPoint[]>? LetterContours = null, bool IsCurved = false)
+public sealed record OCRTextRegion(SKPoint[] Points, string Text, float Score, bool IsCurved = false)
 {
     public SKRect Bounds { get; } = Geometry.GetBounds(Points);
 
@@ -190,7 +190,7 @@ public sealed class OCRResult
             }
         }
 
-        if (angles.Count * 2 < regions.Count)
+        if (angles.Count < 2 || angles.Count * 2 <= regions.Count)
         {
             return null;
         }
@@ -650,6 +650,11 @@ public sealed class OCRResult
     private static float Median(IEnumerable<float> values)
     {
         List<float> sorted = [.. values.Order()];
+        if (sorted.Count == 0)
+        {
+            return 0f;
+        }
+
         int middle = sorted.Count / 2;
         return sorted.Count % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
     }

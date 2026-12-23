@@ -61,6 +61,27 @@ public static partial class OCRTranslationService
 
         while (index < texts.Count)
         {
+            string current = texts[index];
+            if (Uri.EscapeDataString(current).Length + 3 > 1600)
+            {
+                StringBuilder combined = new();
+                foreach (string piece in SplitTextByCharBudget(current, 450))
+                {
+                    IReadOnlyList<string> part = await TranslateGoogleChunkAsync([piece], targetLanguage, cancellationToken);
+                    if (part.Count > 0 && part[0].Length > 0)
+                    {
+                        if (combined.Length > 0 && !char.IsWhiteSpace(combined[^1]) && !char.IsWhiteSpace(part[0][0]))
+                        {
+                            combined.Append(' ');
+                        }
+                        combined.Append(part[0]);
+                    }
+                }
+                results.Add(combined.ToString());
+                index++;
+                continue;
+            }
+
             List<string> chunk = [];
             int queryBudget = 1600;
 
@@ -211,6 +232,23 @@ public static partial class OCRTranslationService
 
         while (index < texts.Count)
         {
+            if (texts[index].Length > 900)
+            {
+                StringBuilder combined = new();
+                foreach (string piece in SplitTextByCharBudget(texts[index], 900))
+                {
+                    string part = await TranslateBingSingleAsync(piece, bingLang, cancellationToken);
+                    if (combined.Length > 0 && !char.IsWhiteSpace(combined[^1]) && part.Length > 0 && !char.IsWhiteSpace(part[0]))
+                    {
+                        combined.Append(' ');
+                    }
+                    combined.Append(part);
+                }
+                results.Add(combined.ToString());
+                index++;
+                continue;
+            }
+
             List<string> chunk = [];
             int charBudget = 900;
 
@@ -518,39 +556,53 @@ public static partial class OCRTranslationService
         req.Headers.TryAddWithoutValidation("User-Agent", BrowserUserAgent);
 
         using HttpResponseMessage resp = await client.SendAsync(req, cancellationToken);
-        resp.EnsureSuccessStatusCode();
         string json = await resp.Content.ReadAsStringAsync(cancellationToken);
 
-        using JsonDocument doc = JsonDocument.Parse(json);
-        JsonElement root = doc.RootElement;
-        string details = root.TryGetProperty("responseDetails", out JsonElement detailsElement) && detailsElement.ValueKind == JsonValueKind.String
-            ? WebUtility.HtmlDecode(detailsElement.GetString() ?? string.Empty)
-            : string.Empty;
-        bool quotaFinished = root.TryGetProperty("quotaFinished", out JsonElement quotaElement) && quotaElement.ValueKind == JsonValueKind.True;
-        int? responseStatus = root.TryGetProperty("responseStatus", out JsonElement statusElement) && statusElement.TryGetInt32(out int status)
-            ? status
-            : null;
-
-        if (quotaFinished || (responseStatus == 403 && details.Contains("quota", StringComparison.OrdinalIgnoreCase)))
+        JsonDocument? doc = null;
+        try
         {
-            throw new InvalidOperationException(string.Format(Localization.Strings.OCRWindow_TranslationError_QuotaExceeded, "MyMemory"));
+            doc = JsonDocument.Parse(json);
+        }
+        catch (JsonException)
+        {
+            resp.EnsureSuccessStatusCode();
+            throw;
         }
 
-        if (responseStatus is int apiStatus && (apiStatus < 200 || apiStatus >= 300))
+        using (doc)
         {
-            throw new InvalidOperationException(FormatProviderStatusError("MyMemory", apiStatus, details));
-        }
+            JsonElement root = doc.RootElement;
+            string details = root.TryGetProperty("responseDetails", out JsonElement detailsElement) && detailsElement.ValueKind == JsonValueKind.String
+                ? WebUtility.HtmlDecode(detailsElement.GetString() ?? string.Empty)
+                : string.Empty;
+            bool quotaFinished = root.TryGetProperty("quotaFinished", out JsonElement quotaElement) && quotaElement.ValueKind == JsonValueKind.True;
+            int? responseStatus = root.TryGetProperty("responseStatus", out JsonElement statusElement) && statusElement.TryGetInt32(out int status)
+                ? status
+                : null;
 
-        if (doc.RootElement.TryGetProperty("responseData", out JsonElement data) &&
-            data.TryGetProperty("translatedText", out JsonElement translated))
-        {
-            string raw = translated.GetString() ?? string.Empty;
-            if (raw.Contains("MYMEMORY WARNING", StringComparison.OrdinalIgnoreCase) &&
-                (raw.Contains("QUOTA", StringComparison.OrdinalIgnoreCase) || raw.Contains("LIMIT", StringComparison.OrdinalIgnoreCase)))
+            if (quotaFinished || ((responseStatus == 403 || resp.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests) && details.Contains("quota", StringComparison.OrdinalIgnoreCase)))
             {
                 throw new InvalidOperationException(string.Format(Localization.Strings.OCRWindow_TranslationError_QuotaExceeded, "MyMemory"));
             }
-            return WebUtility.HtmlDecode(raw);
+
+            if (responseStatus is int apiStatus && (apiStatus < 200 || apiStatus >= 300))
+            {
+                throw new InvalidOperationException(FormatProviderStatusError("MyMemory", apiStatus, details));
+            }
+
+            resp.EnsureSuccessStatusCode();
+
+            if (root.TryGetProperty("responseData", out JsonElement data) &&
+                data.TryGetProperty("translatedText", out JsonElement translated))
+            {
+                string raw = translated.GetString() ?? string.Empty;
+                if (raw.Contains("MYMEMORY WARNING", StringComparison.OrdinalIgnoreCase) &&
+                    (raw.Contains("QUOTA", StringComparison.OrdinalIgnoreCase) || raw.Contains("LIMIT", StringComparison.OrdinalIgnoreCase)))
+                {
+                    throw new InvalidOperationException(string.Format(Localization.Strings.OCRWindow_TranslationError_QuotaExceeded, "MyMemory"));
+                }
+                return WebUtility.HtmlDecode(raw);
+            }
         }
 
         throw new InvalidOperationException(string.Format(Localization.Strings.OCRWindow_Provider_unexpected_response, "MyMemory"));
@@ -567,26 +619,7 @@ public static partial class OCRTranslationService
             throw new InvalidOperationException(Localization.Strings.OCRWindow_API_key_missing);
         }
 
-        string url;
-        if (!string.IsNullOrWhiteSpace(customUrl))
-        {
-            url = customUrl.Trim();
-            if (url.EndsWith("/translate", StringComparison.OrdinalIgnoreCase))
-            {
-                url = url[..^"/translate".Length] + "/usage";
-            }
-            else if (!url.EndsWith("/usage", StringComparison.OrdinalIgnoreCase))
-            {
-                url = URLHelpers.CombineURL(url, "v2/usage");
-            }
-            url = ValidateEndpointUrl(url);
-        }
-        else
-        {
-            url = apiKey.EndsWith(":fx", StringComparison.OrdinalIgnoreCase)
-                ? "https://api-free.deepl.com/v2/usage"
-                : "https://api.deepl.com/v2/usage";
-        }
+        string url = NormalizeDeepLEndpointUrl(customUrl, apiKey, "usage");
 
         HttpClient client = HttpClientFactory.Create();
         using HttpRequestMessage req = new(HttpMethod.Get, url);
@@ -600,6 +633,71 @@ public static partial class OCRTranslationService
         }
     }
 
+    private static string NormalizeDeepLEndpointUrl(string? customUrl, string apiKey, string operation)
+    {
+        if (string.IsNullOrWhiteSpace(customUrl))
+        {
+            return apiKey.EndsWith(":fx", StringComparison.OrdinalIgnoreCase)
+                ? $"https://api-free.deepl.com/v2/{operation}"
+                : $"https://api.deepl.com/v2/{operation}";
+        }
+
+        string url = customUrl.Trim().TrimEnd('/');
+        if (url.EndsWith("/translate", StringComparison.OrdinalIgnoreCase))
+        {
+            url = url[..^"/translate".Length] + "/" + operation;
+        }
+        else if (url.EndsWith("/usage", StringComparison.OrdinalIgnoreCase))
+        {
+            url = url[..^"/usage".Length] + "/" + operation;
+        }
+        else if (url.EndsWith("/v2", StringComparison.OrdinalIgnoreCase))
+        {
+            url = $"{url}/{operation}";
+        }
+        else
+        {
+            url = URLHelpers.CombineURL(url, $"v2/{operation}");
+        }
+
+        return EndpointSecurityHelper.ValidateEndpointUrl(url);
+    }
+
+    private static IReadOnlyList<string> SplitTextByCharBudget(string text, int maxChars)
+    {
+        List<string> chunks = [];
+        int offset = 0;
+
+        while (offset < text.Length)
+        {
+            int end = Math.Min(text.Length, offset + maxChars);
+            if (end < text.Length && char.IsHighSurrogate(text[end - 1]))
+            {
+                end--;
+            }
+
+            if (end < text.Length)
+            {
+                int searchStart = Math.Max(offset, end - Math.Min(120, maxChars / 2));
+                int separatorIndex = text.LastIndexOfAny(['\n', ' ', '。', '.', '!', '?', '，', ',', '；', ';'], end - 1, end - searchStart);
+                if (separatorIndex >= searchStart)
+                {
+                    end = separatorIndex + 1;
+                }
+            }
+
+            if (end <= offset)
+            {
+                end = Math.Min(text.Length, offset + maxChars);
+            }
+
+            chunks.Add(text[offset..end]);
+            offset = end;
+        }
+
+        return chunks;
+    }
+
     private static async Task<IReadOnlyList<string>> TranslateDeepLBatchAsync(
         IReadOnlyList<string> texts,
         OCRTranslationRequest request,
@@ -611,55 +709,64 @@ public static partial class OCRTranslationService
             throw new InvalidOperationException(Localization.Strings.OCRWindow_API_key_missing);
         }
 
-        string url;
-        if (!string.IsNullOrWhiteSpace(request.DeepLCustomURL))
-        {
-            url = request.DeepLCustomURL.Trim();
-            if (!url.EndsWith("/translate", StringComparison.OrdinalIgnoreCase))
-            {
-                url = URLHelpers.CombineURL(url, "v2/translate");
-            }
-            url = ValidateEndpointUrl(url);
-        }
-        else
-        {
-            url = apiKey.EndsWith(":fx", StringComparison.OrdinalIgnoreCase)
-                ? "https://api-free.deepl.com/v2/translate"
-                : "https://api.deepl.com/v2/translate";
-        }
-
-        var payload = new
-        {
-            text = texts,
-            target_lang = MapDeepLLanguage(request.TargetLanguage)
-        };
-
-        string jsonPayload = JsonSerializer.Serialize(payload);
+        string url = NormalizeDeepLEndpointUrl(request.DeepLCustomURL, apiKey, "translate");
+        string targetLang = MapDeepLLanguage(request.TargetLanguage);
         HttpClient client = HttpClientFactory.Create();
-        using HttpRequestMessage req = new(HttpMethod.Post, url)
-        {
-            Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json")
-        };
-        req.Headers.Authorization = new AuthenticationHeaderValue("DeepL-Auth-Key", apiKey);
-
-        using HttpResponseMessage resp = await client.SendAsync(req, cancellationToken);
-        string responseText = await resp.Content.ReadAsStringAsync(cancellationToken);
-        if (!resp.IsSuccessStatusCode)
-        {
-            throw new InvalidOperationException(FormatAIErrorMessage("DeepL", resp.StatusCode, responseText, apiKey));
-        }
-
-        using JsonDocument doc = JsonDocument.Parse(responseText);
-        if (!doc.RootElement.TryGetProperty("translations", out JsonElement translations) ||
-            translations.ValueKind != JsonValueKind.Array)
-        {
-            throw new InvalidOperationException(string.Format(Localization.Strings.OCRWindow_Provider_unexpected_response, "DeepL"));
-        }
-
         List<string> results = new(texts.Count);
-        foreach (JsonElement item in translations.EnumerateArray())
+
+        const int maxSegmentsPerBatch = 50;
+        const int maxUtf8BytesPerBatch = 96_000;
+        int index = 0;
+
+        while (index < texts.Count)
         {
-            results.Add(item.TryGetProperty("text", out JsonElement t) ? t.GetString() ?? string.Empty : string.Empty);
+            List<string> batch = [];
+            int batchBytes = 0;
+
+            while (index < texts.Count && batch.Count < maxSegmentsPerBatch)
+            {
+                int segBytes = Encoding.UTF8.GetByteCount(texts[index]) + 16;
+                if (batch.Count > 0 && batchBytes + segBytes > maxUtf8BytesPerBatch)
+                {
+                    break;
+                }
+
+                batch.Add(texts[index]);
+                batchBytes += segBytes;
+                index++;
+            }
+
+            var payload = new
+            {
+                text = batch,
+                target_lang = targetLang
+            };
+
+            string jsonPayload = JsonSerializer.Serialize(payload);
+            using HttpRequestMessage req = new(HttpMethod.Post, url)
+            {
+                Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json")
+            };
+            req.Headers.Authorization = new AuthenticationHeaderValue("DeepL-Auth-Key", apiKey);
+
+            using HttpResponseMessage resp = await client.SendAsync(req, cancellationToken);
+            string responseText = await resp.Content.ReadAsStringAsync(cancellationToken);
+            if (!resp.IsSuccessStatusCode)
+            {
+                throw new InvalidOperationException(FormatAIErrorMessage("DeepL", resp.StatusCode, responseText, apiKey));
+            }
+
+            using JsonDocument doc = JsonDocument.Parse(responseText);
+            if (!doc.RootElement.TryGetProperty("translations", out JsonElement translations) ||
+                translations.ValueKind != JsonValueKind.Array)
+            {
+                throw new InvalidOperationException(string.Format(Localization.Strings.OCRWindow_Provider_unexpected_response, "DeepL"));
+            }
+
+            foreach (JsonElement item in translations.EnumerateArray())
+            {
+                results.Add(item.TryGetProperty("text", out JsonElement t) ? t.GetString() ?? string.Empty : string.Empty);
+            }
         }
 
         return results;

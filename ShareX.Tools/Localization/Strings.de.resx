@@ -1636,6 +1636,15 @@ Dateipfad: {0}</value>
   <data name="OCRWindow_API_key" xml:space="preserve">
     <value>API-Schlüssel</value>
   </data>
+  <data name="OCRWindow_API_key_checking" xml:space="preserve">
+    <value>API-Schlüssel wird überprüft...</value>
+  </data>
+  <data name="OCRWindow_API_key_connected" xml:space="preserve">
+    <value>Verbunden</value>
+  </data>
+  <data name="OCRWindow_API_key_invalid" xml:space="preserve">
+    <value>Ungültiger API-Schlüssel</value>
+  </data>
   <data name="OCRWindow_API_key_missing" xml:space="preserve">
     <value>Der API-Schlüssel ist nicht festgelegt. Öffnen Sie die Übersetzungseinstellungen, um Ihren Schlüssel hinzuzufügen.</value>
   </data>

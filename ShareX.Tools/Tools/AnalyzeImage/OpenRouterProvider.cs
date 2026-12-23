@@ -83,11 +83,12 @@ namespace ShareX.Tools
 
             const string url = "https://openrouter.ai/api/v1/chat/completions";
 
+            string safeKey = apiKey?.Trim() ?? string.Empty;
             using HttpRequestMessage request = new(HttpMethod.Post, url)
             {
                 Content = content
             };
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", safeKey);
 
             using HttpResponseMessage response = await client.SendAsync(request);
             string responseString = await response.Content.ReadAsStringAsync();
@@ -99,7 +100,7 @@ namespace ShareX.Tools
             }
             else
             {
-                throw new Exception(string.Format(Localization.Strings.OpenRouterProvider_API_error, OCRTranslationService.RedactSecrets(responseString, apiKey)));
+                throw new Exception(string.Format(Localization.Strings.OpenRouterProvider_API_error, EndpointSecurityHelper.RedactSecrets(responseString, safeKey)));
             }
         }
     }

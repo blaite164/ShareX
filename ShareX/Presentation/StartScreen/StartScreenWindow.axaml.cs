@@ -50,6 +50,7 @@ public partial class StartScreenWindow : Window
 
     private readonly StartScreenViewModel _viewModel;
     private readonly AvaloniaBitmap _logoBitmap;
+    private bool _closed;
 
     public StartScreenWindow()
     {
@@ -85,7 +86,7 @@ public partial class StartScreenWindow : Window
     // screen's working area and clamp Position inside it; content then scrolls cleanly above the footer.
     private void FitToWorkingArea(bool centerVertically = false)
     {
-        if (WindowState == Avalonia.Controls.WindowState.Minimized)
+        if (_closed || WindowState == Avalonia.Controls.WindowState.Minimized)
         {
             return;
         }
@@ -161,12 +162,19 @@ public partial class StartScreenWindow : Window
     }
 
     private void OnThemeChanged(object? sender, Avalonia.Styling.ThemeVariant theme) =>
-        Avalonia.Threading.Dispatcher.UIThread.Post(() => RequestedThemeVariant = theme);
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_closed)
+            {
+                RequestedThemeVariant = theme;
+            }
+        });
 
     private void OnGetStartedClick(object? sender, RoutedEventArgs e) => Close();
 
     private void OnClosed(object? sender, EventArgs e)
     {
+        _closed = true;
         PropertyChanged -= OnWindowPropertyChanged;
         ThemeManager.ThemeChanged -= OnThemeChanged;
         _logoBitmap.Dispose();

@@ -1636,6 +1636,15 @@ Percorso file: {0}</value>
   <data name="OCRWindow_API_key" xml:space="preserve">
     <value>Chiave API</value>
   </data>
+  <data name="OCRWindow_API_key_checking" xml:space="preserve">
+    <value>Verifica della chiave API...</value>
+  </data>
+  <data name="OCRWindow_API_key_connected" xml:space="preserve">
+    <value>Connesso</value>
+  </data>
+  <data name="OCRWindow_API_key_invalid" xml:space="preserve">
+    <value>Chiave API non valida</value>
+  </data>
   <data name="OCRWindow_API_key_missing" xml:space="preserve">
     <value>La chiave API non è impostata. Apri le impostazioni di traduzione per aggiungere la tua chiave.</value>
   </data>

@@ -135,6 +135,7 @@ internal static class ImageTensor
 
         if (!targetToSource.TryInvert(out SKMatrix sourceToTarget))
         {
+            result.Erase(SKColors.White);
             return result;
         }
 
@@ -156,8 +157,12 @@ internal static class ImageTensor
         int imageOffset = batchIndex * planeSize * 3;
         int width = Math.Min(bitmap.Width, tensorWidth);
         int height = Math.Min(bitmap.Height, tensorHeight);
-        float[] scale = [1f / (255f * std[0]), 1f / (255f * std[1]), 1f / (255f * std[2])];
-        float[] offset = [mean[0] / std[0], mean[1] / std[1], mean[2] / std[2]];
+        float scale0 = 1f / (255f * std[0]);
+        float scale1 = 1f / (255f * std[1]);
+        float scale2 = 1f / (255f * std[2]);
+        float offset0 = mean[0] / std[0];
+        float offset1 = mean[1] / std[1];
+        float offset2 = mean[2] / std[2];
 
         for (int y = 0; y < height; y++)
         {
@@ -168,9 +173,9 @@ internal static class ImageTensor
             {
                 int pixel = rowOffset + (x * 4);
                 int index = tensorRow + x;
-                tensor[index] = (pixels[pixel] * scale[0]) - offset[0];
-                tensor[index + planeSize] = (pixels[pixel + 1] * scale[1]) - offset[1];
-                tensor[index + (planeSize * 2)] = (pixels[pixel + 2] * scale[2]) - offset[2];
+                tensor[index] = (pixels[pixel] * scale0) - offset0;
+                tensor[index + planeSize] = (pixels[pixel + 1] * scale1) - offset1;
+                tensor[index + (planeSize * 2)] = (pixels[pixel + 2] * scale2) - offset2;
             }
         }
     }

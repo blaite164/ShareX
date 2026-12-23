@@ -77,13 +77,15 @@ namespace ShareX.Tools
             string jsonPayload = JsonConvert.SerializeObject(payload);
             StringContent content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
 
-            string url = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(model)}:generateContent";
+            string safeModel = model?.Trim() ?? string.Empty;
+            string safeKey = apiKey?.Trim() ?? string.Empty;
+            string url = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(safeModel)}:generateContent";
 
             using HttpRequestMessage request = new(HttpMethod.Post, url)
             {
                 Content = content
             };
-            request.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
+            request.Headers.TryAddWithoutValidation("x-goog-api-key", safeKey);
 
             using HttpResponseMessage response = await client.SendAsync(request);
             string responseString = await response.Content.ReadAsStringAsync();
@@ -95,7 +97,7 @@ namespace ShareX.Tools
             }
             else
             {
-                throw new Exception(string.Format(Localization.Strings.GeminiProvider_API_error, OCRTranslationService.RedactSecrets(responseString, apiKey)));
+                throw new Exception(string.Format(Localization.Strings.GeminiProvider_API_error, EndpointSecurityHelper.RedactSecrets(responseString, safeKey)));
             }
         }
     }

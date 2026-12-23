@@ -1636,6 +1636,15 @@ Cesta k souboru: {0}</value>
   <data name="OCRWindow_API_key" xml:space="preserve">
     <value>Klíč API</value>
   </data>
+  <data name="OCRWindow_API_key_checking" xml:space="preserve">
+    <value>Ověřování klíče API...</value>
+  </data>
+  <data name="OCRWindow_API_key_connected" xml:space="preserve">
+    <value>Připojeno</value>
+  </data>
+  <data name="OCRWindow_API_key_invalid" xml:space="preserve">
+    <value>Neplatný klíč API</value>
+  </data>
   <data name="OCRWindow_API_key_missing" xml:space="preserve">
     <value>Klíč API není nastaven. Otevřete nastavení překladu a přidejte svůj klíč.</value>
   </data>

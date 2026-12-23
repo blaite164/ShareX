@@ -90,7 +90,6 @@ public sealed partial class PaddleOCREngine
 
     private static bool IsLikelySmallSquareIcon(
         SKPoint[] box,
-        SKBitmap crop,
         string text,
         string eslavText,
         float score,

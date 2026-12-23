@@ -1636,6 +1636,15 @@ Bestandspad: {0}</value>
   <data name="OCRWindow_API_key" xml:space="preserve">
     <value>API-sleutel</value>
   </data>
+  <data name="OCRWindow_API_key_checking" xml:space="preserve">
+    <value>API-sleutel controleren...</value>
+  </data>
+  <data name="OCRWindow_API_key_connected" xml:space="preserve">
+    <value>Verbonden</value>
+  </data>
+  <data name="OCRWindow_API_key_invalid" xml:space="preserve">
+    <value>Ongeldige API-sleutel</value>
+  </data>
   <data name="OCRWindow_API_key_missing" xml:space="preserve">
     <value>De API-sleutel is niet ingesteld. Open de vertaalinstellingen om uw sleutel toe te voegen.</value>
   </data>

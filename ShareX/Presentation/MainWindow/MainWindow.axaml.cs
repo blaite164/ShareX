@@ -40,9 +40,9 @@ using ShareX.AvaloniaUI.Theming;
 using ShareX.HelpersLib;
 using ShareX.Icons;
 using ShareX.Localization;
+using ShareX.Tools;
 using ShareX.UploadersLib;
 using ShareX.UploadersLib.FileUploaders;
-using ShareX.Tools;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -178,7 +178,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         DispatcherTimer.RunOnce(() => Dispatcher.UIThread.Post(WarmUpRegionCapture, DispatcherPriority.ApplicationIdle),
             TimeSpan.FromSeconds(2));
 
-        if (ApplicationState.HotkeysConfigOrNull?.Hotkeys.Any(hotkey =>
+        if (ApplicationState.HotkeysConfigOrNull?.Hotkeys?.Any(hotkey =>
                 hotkey.TaskSettings?.Job == HotkeyType.OCR && hotkey.HotkeyInfo?.IsValidHotkey == true) == true)
         {
             DispatcherTimer.RunOnce(() => Dispatcher.UIThread.Post(() => _ = WarmUpOCRModelsAsync(), DispatcherPriority.ApplicationIdle),

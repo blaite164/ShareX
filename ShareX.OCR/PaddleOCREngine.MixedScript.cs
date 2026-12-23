@@ -66,6 +66,7 @@ public sealed partial class PaddleOCREngine
         {
             // Step A: Unexplained ink gaps inside horizontal eslav/latin lines (e.g. inline Arabic or Hanzi).
             List<GapCropTask> gapTasks = [];
+            List<(int LineIndex, float BgLum, float CropMaxDiff)> punctuationScanLines = [];
             for (int lineI = 0; lineI < crops.Length; lineI++)
             {
                 if (isRotated[lineI] || !(bestPacks[lineI] is "eslav" or "latin"))
@@ -85,6 +86,7 @@ public sealed partial class PaddleOCREngine
                 int minGapWithSpace = Math.Max(18, (int)MathF.Round(crop.Height * 0.85f));
                 int bgPadPx = Math.Clamp(crop.Height / 3, 6, 12);
                 EstimateCropBackground(crop, out float bgLum, out float cropMaxDiff, out SKColor bgColor);
+                punctuationScanLines.Add((lineI, bgLum, cropMaxDiff));
 
                 int prevIdx = -1;
                 for (int idx = 0; idx < txt.Length; idx++)
@@ -115,10 +117,6 @@ public sealed partial class PaddleOCREngine
 
                     prevIdx = idx;
                 }
-
-                // Recover word spaces that CTC dropped before opening punctuation or dashes (e.g. "мова(" or ")—")
-                // ONLY when the crop actually has a wide blank background gap between the two glyphs.
-                RecoverDroppedPunctuationSpaces(lineI, crop, det, bgLum, cropMaxDiff, byLine);
             }
 
             bool[] hasRecoveredCjkGap = new bool[crops.Length];
@@ -162,9 +160,9 @@ public sealed partial class PaddleOCREngine
                 TryGapPack(_greekModelFolder, ref _greekRecognizer, TextPostProcessor.HasGreek, s => s, false);
 
                 // Merge/expand Arabic gaps when eslav hallucinated a 1-char glyph (e.g. 'Ш', 'i', '1') inside or at the edge of the Arabic span.
-                if (_arabicRecognizer != null)
+                if (Volatile.Read(ref _arabicRecognizer) is { } arabicRecognizer)
                 {
-                    RefineArabicGaps(crops, bestDetails, gapTasks, gapTexts);
+                    RefineArabicGaps(arabicRecognizer, crops, bestDetails, gapTasks, gapTexts);
                 }
 
                 for (int g = 0; g < gapTasks.Count; g++)
@@ -238,8 +236,13 @@ public sealed partial class PaddleOCREngine
                                             !TextPostProcessor.HasCyrillic(latText) &&
                                             !TextPostProcessor.HasCorruptedLatinToken(latText))
                                         {
-                                            string leadingSpace = spanStart > gt.RepEnd && txt[gt.RepEnd] is ';' or ',' or ':' ? " " : string.Empty;
-                                            AddReplacement(byLine, gt.LineIndex, new TextReplacement(spanStart, closeIdx, leadingSpace + latText));
+                                            string leadingSpace = spanStart == gt.RepEnd + 1 && txt[gt.RepEnd] is ';' or ',' or ':' ? " " : string.Empty;
+                                            TextReplacement translitRep = new(spanStart, closeIdx, leadingSpace + latText);
+                                            if (!byLine.TryGetValue(gt.LineIndex, out List<TextReplacement>? existingLineReps) ||
+                                                !OverlapsAny(translitRep, existingLineReps))
+                                            {
+                                                AddReplacement(byLine, gt.LineIndex, translitRep);
+                                            }
                                         }
                                     }
                                 }
@@ -247,6 +250,14 @@ public sealed partial class PaddleOCREngine
                         }
                     }
                 }
+            }
+
+            // Recover word spaces that CTC dropped before opening punctuation or dashes (e.g. "мова(" or ")—")
+            // ONLY when the crop actually has a wide blank background gap between the two glyphs,
+            // and never inside or colliding with gap/transliteration replacements from Step A.
+            foreach ((int lineI, float bgLum, float cropMaxDiff) in punctuationScanLines)
+            {
+                RecoverDroppedPunctuationSpaces(lineI, crops[lineI], bestDetails[lineI], bgLum, cropMaxDiff, byLine);
             }
 
             // Step B: Isolated mixed/garbled token & Pinyin recovery (respecting gap split boundaries).
@@ -556,9 +567,9 @@ public sealed partial class PaddleOCREngine
                 splits.Add((cursor, rep.Start));
                 cursor = Math.Max(rep.End, rep.Start);
             }
-            else if (rep.End > cursor && rep.Start <= cursor && rep.End <= tokEnd)
+            else if (rep.End > cursor && rep.Start <= cursor)
             {
-                cursor = rep.End;
+                cursor = Math.Min(tokEnd, rep.End);
             }
         }
 
@@ -713,7 +724,6 @@ public sealed partial class PaddleOCREngine
             }
 
             // Count the widest contiguous run of blank (background-only) columns strictly between the two glyphs.
-            int longestBlank = 0;
             int currentBlank = 0;
             bool seenLeftInk = false;
             int bestBlankAfterInk = 0;
@@ -743,31 +753,28 @@ public sealed partial class PaddleOCREngine
                 else
                 {
                     currentBlank++;
-                    if (currentBlank > longestBlank)
-                    {
-                        longestBlank = currentBlank;
-                    }
                 }
             }
 
             if (bestBlankAfterInk >= pairMinBlankCols)
             {
-                AddReplacement(byLine, lineIndex, new TextReplacement(i, i, " "));
+                TextReplacement spaceRep = new(i, i, " ");
+                if (!byLine.TryGetValue(lineIndex, out List<TextReplacement>? existing) ||
+                    !OverlapsAny(spaceRep, existing))
+                {
+                    AddReplacement(byLine, lineIndex, spaceRep);
+                }
             }
         }
     }
 
-    private void RefineArabicGaps(
+    private static void RefineArabicGaps(
+        TextRecognizer arabicRecognizer,
         SKBitmap[] crops,
         RecognizedLine[] bestDetails,
         List<GapCropTask> gapTasks,
         string?[] gapTexts)
     {
-        if (_arabicRecognizer == null)
-        {
-            return;
-        }
-
         static int CountArabic(string s) => s.Count(TextPostProcessor.IsArabic);
 
         // 1. Merge adjacent Arabic gaps on the same line separated by 1-2 hallucinated non-punctuation chars (e.g. "لعربية i اللغة").
@@ -814,7 +821,7 @@ public sealed partial class PaddleOCREngine
             }
 
             using SKBitmap mergedCrop = CropHorizontalWithBackgroundPad(crop, cx1, cx2, gt1.BgPadPx, gt1.BgColor);
-            RecognizedLine cand = _arabicRecognizer.RecognizeCrops([mergedCrop])[0];
+            RecognizedLine cand = arabicRecognizer.RecognizeCrops([mergedCrop])[0];
             string normalized = cand.Text.Length > 0 ? TextPostProcessor.ReverseVisualRtlToLogical(cand.Text).Trim() : string.Empty;
             if (cand.Score >= 0.80f && TextPostProcessor.HasArabic(normalized) && CountArabic(normalized) >= Math.Max(CountArabic(t1), CountArabic(t2)))
             {
@@ -875,7 +882,7 @@ public sealed partial class PaddleOCREngine
             }
 
             using SKBitmap expandedCrop = CropHorizontalWithBackgroundPad(crop, cx1, cx2, gt.BgPadPx, gt.BgColor);
-            RecognizedLine cand = _arabicRecognizer.RecognizeCrops([expandedCrop])[0];
+            RecognizedLine cand = arabicRecognizer.RecognizeCrops([expandedCrop])[0];
             string normalized = cand.Text.Length > 0 ? TextPostProcessor.ReverseVisualRtlToLogical(cand.Text).Trim() : string.Empty;
             if (cand.Score >= 0.85f && TextPostProcessor.HasArabic(normalized) && CountArabic(normalized) > CountArabic(cur))
             {

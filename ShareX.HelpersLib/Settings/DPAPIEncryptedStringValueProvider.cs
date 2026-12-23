@@ -1,4 +1,4 @@
-﻿#region License Information (GPL v3)
+#region License Information (GPL v3)
 
 /*
     ShareX - A program that allows you to take screenshots and share any file type
@@ -71,8 +71,9 @@ namespace ShareX.HelpersLib
                     string encryptedString = text.Substring(encryptedTag.Length);
                     text = DPAPI.Decrypt(encryptedString);
                 }
-                catch
+                catch (Exception e)
                 {
+                    DebugHelper.WriteException(e, $"DPAPI decryption failed for property {targetProperty.Name}.");
                     text = null;
                 }
             }

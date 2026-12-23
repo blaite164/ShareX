@@ -33,7 +33,6 @@ internal readonly record struct DetectedTextBox(
     SKPoint[] Box,
     SKBitmap? PreCropped = null,
     SKPoint[]? OutlinePoints = null,
-    SKPoint[][]? ArcColumns = null,
     bool IsCurved = false);
 
 // Finds text lines with a DB (differentiable binarization) model. The model returns a text probability for every pixel,
@@ -80,7 +79,15 @@ internal sealed class TextDetector : IDisposable
         }
 
         _session = new InferenceSession(GetModelPath(modelFolder), sessionOptions);
-        _inputName = _session.InputMetadata.Keys.First();
+        try
+        {
+            _inputName = _session.InputMetadata.Keys.First();
+        }
+        catch
+        {
+            _session.Dispose();
+            throw;
+        }
     }
 
     // Returns the boxes in source image coordinates, each as top-left, top-right, bottom-right, bottom-left.
@@ -111,31 +118,43 @@ internal sealed class TextDetector : IDisposable
         float scaleY = (float)image.Height / mapHeight;
         List<DetectedTextBox> boxes = [];
 
-        foreach (DetectedTextBox raw in FindBoxes(probabilities, mapWidth, mapHeight, scaleX, scaleY, sourceBitmap))
+        try
         {
-            SKPoint[] scaled = new SKPoint[4];
+            foreach (DetectedTextBox raw in FindBoxes(probabilities, mapWidth, mapHeight, scaleX, scaleY, sourceBitmap))
+            {
+                SKPoint[] scaled = new SKPoint[4];
 
-            for (int i = 0; i < 4; i++)
-            {
-                scaled[i] = new SKPoint(
-                    Math.Clamp(raw.Box[i].X * scaleX, 0, image.Width - 1),
-                    Math.Clamp(raw.Box[i].Y * scaleY, 0, image.Height - 1));
+                for (int i = 0; i < 4; i++)
+                {
+                    scaled[i] = new SKPoint(
+                        Math.Clamp(raw.Box[i].X * scaleX, 0, image.Width - 1),
+                        Math.Clamp(raw.Box[i].Y * scaleY, 0, image.Height - 1));
+                }
+
+                if (SKPoint.Distance(scaled[0], scaled[1]) > MinBoxSize && SKPoint.Distance(scaled[0], scaled[3]) > MinBoxSize)
+                {
+                    SKPoint[]? scaledOutline = raw.OutlinePoints?.Select(point => new SKPoint(
+                        Math.Clamp(point.X * scaleX, 0, image.Width - 1),
+                        Math.Clamp(point.Y * scaleY, 0, image.Height - 1))).ToArray();
+                    boxes.Add(new DetectedTextBox(scaled, raw.PreCropped, scaledOutline, raw.IsCurved));
+                }
+                else
+                {
+                    raw.PreCropped?.Dispose();
+                }
             }
 
-            if (SKPoint.Distance(scaled[0], scaled[1]) > MinBoxSize && SKPoint.Distance(scaled[0], scaled[3]) > MinBoxSize)
-            {
-                SKPoint[]? scaledOutline = raw.OutlinePoints?.Select(point => new SKPoint(
-                    Math.Clamp(point.X * scaleX, 0, image.Width - 1),
-                    Math.Clamp(point.Y * scaleY, 0, image.Height - 1))).ToArray();
-                boxes.Add(new DetectedTextBox(scaled, raw.PreCropped, scaledOutline, raw.ArcColumns, raw.IsCurved));
-            }
-            else
-            {
-                raw.PreCropped?.Dispose();
-            }
+            return boxes;
         }
+        catch
+        {
+            foreach (DetectedTextBox item in boxes)
+            {
+                item.PreCropped?.Dispose();
+            }
 
-        return boxes;
+            throw;
+        }
     }
 
     private static (int Width, int Height) GetInputSize(int width, int height)
@@ -187,11 +206,11 @@ internal sealed class TextDetector : IDisposable
             if (sourceBitmap != null && pixelCount >= 120 && meanProb >= 0.60f && fillRatio < 0.56f && shortSide >= 12f)
             {
                 List<SKPoint> arcPoints = BuildScaledArcPoints(allPixels, probabilities, width, scaleX, scaleY);
-                SKBitmap? unwarped = TryUnwarpArcCrop(sourceBitmap, arcPoints, scaleX, scaleY, out SKPoint[][]? arcColumns, out SKPoint[]? ribbonOutline);
+                SKBitmap? unwarped = TryUnwarpArcCrop(sourceBitmap, arcPoints, scaleX, scaleY, out SKPoint[]? ribbonOutline);
                 if (unwarped != null)
                 {
                     SKPoint[]? outline = ribbonOutline ?? BuildArcTextOutline(arcPoints, scaleX, scaleY);
-                    yield return new DetectedTextBox(box, unwarped, outline, arcColumns, IsCurved: true);
+                    yield return new DetectedTextBox(box, unwarped, outline, IsCurved: true);
                     continue;
                 }
             }
@@ -556,13 +575,11 @@ internal sealed class TextDetector : IDisposable
         List<SKPoint> points,
         float scaleX,
         float scaleY,
-        out SKPoint[][]? arcColumns,
         out SKPoint[]? ribbonOutline)
     {
-        arcColumns = null;
         ribbonOutline = null;
         int n = points.Count;
-        if (n < 60 || sourceBitmap.Width < 16 || sourceBitmap.Height < 16 || sourceBitmap.BytesPerPixel < 4)
+        if (n < 60 || sourceBitmap.Width < 16 || sourceBitmap.Height < 16 || sourceBitmap.ColorType != SKColorType.Bgra8888)
         {
             return null;
         }
@@ -773,61 +790,46 @@ internal sealed class TextDetector : IDisposable
         }
 
         SKBitmap output = new(new SKImageInfo(outW, outH, SKColorType.Bgra8888, SKAlphaType.Opaque));
-        arcColumns = new SKPoint[outW][];
-        for (int ux = 0; ux < outW; ux++)
-        {
-            double topRadius = rMid - (vDir * halfH);
-            double bottomRadius = rMid + (vDir * halfH);
-            arcColumns[ux] =
-            [
-                new SKPoint((float)(cx + (topRadius * colCos[ux])), (float)(cy + (topRadius * colSin[ux]))),
-                new SKPoint((float)(cx + (bottomRadius * colCos[ux])), (float)(cy + (bottomRadius * colSin[ux])))
-            ];
-        }
         ReadOnlySpan<byte> srcPixels = sourceBitmap.GetPixelSpan();
+        Span<byte> dstPixels = output.GetPixelSpan();
         int srcW = sourceBitmap.Width;
         int srcH = sourceBitmap.Height;
         int srcStride = sourceBitmap.RowBytes;
         int dstStride = output.RowBytes;
+        double hDenom = Math.Max(1, outH - 1);
 
-        unsafe
+        for (int vy = 0; vy < outH; vy++)
         {
-            byte* dstPtr = (byte*)output.GetPixels().ToPointer();
-            double hDenom = Math.Max(1, outH - 1);
+            double v = -1.0 + ((2.0 * vy) / hDenom);
+            double rad = rMid + (vDir * v * halfH);
+            int dstRowOffset = vy * dstStride;
 
-            for (int vy = 0; vy < outH; vy++)
+            for (int ux = 0; ux < outW; ux++)
             {
-                double v = -1.0 + ((2.0 * vy) / hDenom);
-                double rad = rMid + (vDir * v * halfH);
-                byte* dstRow = dstPtr + (vy * dstStride);
+                double sx = Math.Clamp(cx + (rad * colCos[ux]), 0.0, srcW - 1.0);
+                double sy = Math.Clamp(cy + (rad * colSin[ux]), 0.0, srcH - 1.0);
 
-                for (int ux = 0; ux < outW; ux++)
-                {
-                    double sx = Math.Clamp(cx + (rad * colCos[ux]), 0.0, srcW - 1.0);
-                    double sy = Math.Clamp(cy + (rad * colSin[ux]), 0.0, srcH - 1.0);
+                int x0 = (int)Math.Floor(sx);
+                int y0 = (int)Math.Floor(sy);
+                int x1 = Math.Min(x0 + 1, srcW - 1);
+                int y1 = Math.Min(y0 + 1, srcH - 1);
+                double fx = sx - x0;
+                double fy = sy - y0;
+                double w00 = (1.0 - fx) * (1.0 - fy);
+                double w10 = fx * (1.0 - fy);
+                double w01 = (1.0 - fx) * fy;
+                double w11 = fx * fy;
 
-                    int x0 = (int)Math.Floor(sx);
-                    int y0 = (int)Math.Floor(sy);
-                    int x1 = Math.Min(x0 + 1, srcW - 1);
-                    int y1 = Math.Min(y0 + 1, srcH - 1);
-                    double fx = sx - x0;
-                    double fy = sy - y0;
-                    double w00 = (1.0 - fx) * (1.0 - fy);
-                    double w10 = fx * (1.0 - fy);
-                    double w01 = (1.0 - fx) * fy;
-                    double w11 = fx * fy;
+                int p00 = (y0 * srcStride) + (x0 * 4);
+                int p10 = (y0 * srcStride) + (x1 * 4);
+                int p01 = (y1 * srcStride) + (x0 * 4);
+                int p11 = (y1 * srcStride) + (x1 * 4);
+                int dIdx = dstRowOffset + (ux * 4);
 
-                    int p00 = (y0 * srcStride) + (x0 * 4);
-                    int p10 = (y0 * srcStride) + (x1 * 4);
-                    int p01 = (y1 * srcStride) + (x0 * 4);
-                    int p11 = (y1 * srcStride) + (x1 * 4);
-                    int dIdx = ux * 4;
-
-                    dstRow[dIdx] = (byte)Math.Clamp(Math.Round((srcPixels[p00] * w00) + (srcPixels[p10] * w10) + (srcPixels[p01] * w01) + (srcPixels[p11] * w11)), 0, 255);
-                    dstRow[dIdx + 1] = (byte)Math.Clamp(Math.Round((srcPixels[p00 + 1] * w00) + (srcPixels[p10 + 1] * w10) + (srcPixels[p01 + 1] * w01) + (srcPixels[p11 + 1] * w11)), 0, 255);
-                    dstRow[dIdx + 2] = (byte)Math.Clamp(Math.Round((srcPixels[p00 + 2] * w00) + (srcPixels[p10 + 2] * w10) + (srcPixels[p01 + 2] * w01) + (srcPixels[p11 + 2] * w11)), 0, 255);
-                    dstRow[dIdx + 3] = 255;
-                }
+                dstPixels[dIdx] = (byte)Math.Clamp(Math.Round((srcPixels[p00] * w00) + (srcPixels[p10] * w10) + (srcPixels[p01] * w01) + (srcPixels[p11] * w11)), 0, 255);
+                dstPixels[dIdx + 1] = (byte)Math.Clamp(Math.Round((srcPixels[p00 + 1] * w00) + (srcPixels[p10 + 1] * w10) + (srcPixels[p01 + 1] * w01) + (srcPixels[p11 + 1] * w11)), 0, 255);
+                dstPixels[dIdx + 2] = (byte)Math.Clamp(Math.Round((srcPixels[p00 + 2] * w00) + (srcPixels[p10 + 2] * w10) + (srcPixels[p01 + 2] * w01) + (srcPixels[p11 + 2] * w11)), 0, 255);
+                dstPixels[dIdx + 3] = 255;
             }
         }
 
@@ -892,6 +894,11 @@ internal sealed class TextDetector : IDisposable
 
     private static double Percentile(double[] values, double q)
     {
+        if (values.Length == 0)
+        {
+            return 0.0;
+        }
+
         double[] copy = (double[])values.Clone();
         Array.Sort(copy);
         double pos = Math.Clamp(q, 0.0, 1.0) * (copy.Length - 1);
@@ -903,6 +910,11 @@ internal sealed class TextDetector : IDisposable
 
     private static double SortedPercentile(List<double> sorted, double q)
     {
+        if (sorted.Count == 0)
+        {
+            return 0.0;
+        }
+
         double pos = Math.Clamp(q, 0.0, 1.0) * (sorted.Count - 1);
         int lo = (int)Math.Floor(pos);
         int hi = Math.Min(lo + 1, sorted.Count - 1);

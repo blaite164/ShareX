@@ -99,13 +99,21 @@ internal sealed class TextRecognizer : IDisposable
         _characters = [string.Empty, .. dictionary, " "];
 
         _session = new InferenceSession(TextDetector.GetModelPath(modelFolder), sessionOptions);
-        _inputName = _session.InputMetadata.Keys.First();
+        try
+        {
+            _inputName = _session.InputMetadata.Keys.First();
 
-        int[] inputDimensions = _session.InputMetadata[_inputName].Dimensions;
-        int modelHeight = inputDimensions.Length >= 3 && inputDimensions[2] > 0 ? inputDimensions[2] : 48;
+            int[] inputDimensions = _session.InputMetadata[_inputName].Dimensions;
+            int modelHeight = inputDimensions.Length >= 3 && inputDimensions[2] > 0 ? inputDimensions[2] : 48;
 
-        _inputHeight = configHeight ?? modelHeight;
-        _minInputWidth = configMinWidth ?? 32;
+            _inputHeight = configHeight ?? modelHeight;
+            _minInputWidth = configMinWidth ?? 32;
+        }
+        catch
+        {
+            _session.Dispose();
+            throw;
+        }
     }
 
     internal static bool HasModelFiles(string modelFolder)
@@ -152,28 +160,6 @@ internal sealed class TextRecognizer : IDisposable
         int cropHeight = Math.Clamp((int)MathF.Ceiling(lineHeight), 12, 128);
         int cropWidth = Math.Clamp((int)MathF.Ceiling(cropHeight * (lineWidth / lineHeight)), 8, MaxInputWidth);
         return ImageTensor.Crop(image, origin, xEdge, yEdge, cropWidth, cropHeight);
-    }
-
-    public (string Text, float Score)[] Recognize(SKImage image, IReadOnlyList<SKPoint[]> boxes)
-    {
-        List<SKBitmap> crops = new(boxes.Count);
-        try
-        {
-            foreach (SKPoint[] box in boxes)
-            {
-                crops.Add(CropBox(image, box, out _, out _));
-            }
-
-            RecognizedLine[] lines = RecognizeCrops(crops);
-            return [.. lines.Select(line => (line.Text, line.Score))];
-        }
-        finally
-        {
-            foreach (SKBitmap crop in crops)
-            {
-                crop.Dispose();
-            }
-        }
     }
 
     internal RecognizedLine[] RecognizeCrops(IReadOnlyList<SKBitmap> crops)
@@ -230,12 +216,12 @@ internal sealed class TextRecognizer : IDisposable
         Tensor<float> output = outputs.First().AsTensor<float>();
         int steps = output.Dimensions[1];
         int classes = output.Dimensions[2];
-        float[] rawOutput = output is DenseTensor<float> dense ? dense.Buffer.ToArray() : output.ToArray();
+        ReadOnlySpan<float> rawOutput = output is DenseTensor<float> dense ? dense.Buffer.Span : output.ToArray();
 
         for (int i = 0; i < batch.Length; i++)
         {
             float activeSteps = Math.Max(1f, steps * ((float)cropWidths[i] / inputWidth));
-            results[batch[i]] = DecodeWithSpans(rawOutput.AsSpan(i * steps * classes, steps * classes), steps, classes, activeSteps);
+            results[batch[i]] = DecodeWithSpans(rawOutput.Slice(i * steps * classes, steps * classes), steps, classes, activeSteps);
         }
     }
 

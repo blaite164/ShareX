@@ -1636,6 +1636,15 @@
   <data name="OCRWindow_API_key" xml:space="preserve">
     <value>API 金鑰</value>
   </data>
+  <data name="OCRWindow_API_key_checking" xml:space="preserve">
+    <value>正在檢查 API 金鑰...</value>
+  </data>
+  <data name="OCRWindow_API_key_connected" xml:space="preserve">
+    <value>已連線</value>
+  </data>
+  <data name="OCRWindow_API_key_invalid" xml:space="preserve">
+    <value>無效的 API 金鑰</value>
+  </data>
   <data name="OCRWindow_API_key_missing" xml:space="preserve">
     <value>尚未設定 API 金鑰。請開啟翻譯設定以新增您的金鑰。</value>
   </data>

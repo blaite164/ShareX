@@ -31,24 +31,11 @@ using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace ShareX.Tools;
 
 public static partial class OCRTranslationService
 {
-    [GeneratedRegex(@"sk-[A-Za-z0-9_\-]{12,}")]
-    private static partial Regex OpenAIStyleKeyRegex();
-
-    [GeneratedRegex(@"AIza[0-9A-Za-z_\-]{20,}")]
-    private static partial Regex GoogleApiKeyRegex();
-
-    [GeneratedRegex(@"AQ\.[A-Za-z0-9_\-]{16,}")]
-    private static partial Regex GoogleAQKeyRegex();
-
-    [GeneratedRegex(@"(Bearer|DeepL-Auth-Key)\s+[A-Za-z0-9_\-:.]{8,}", RegexOptions.IgnoreCase)]
-    private static partial Regex AuthHeaderTokenRegex();
-
     public static string CreateGoogleLensHtmlFile(byte[] imageData)
     {
         if (imageData is not { Length: > 0 })
@@ -60,6 +47,7 @@ public static partial class OCRTranslationService
         string uiLang = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName is { Length: > 0 } iso ? iso : "en";
         long timestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         string b64 = Convert.ToBase64String(pngBytes);
+        string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLowerInvariant();
         string buttonLabel = WebUtility.HtmlEncode(Localization.Strings.OCRWindow_Search_image_with_Google_Lens);
         string statusText = WebUtility.HtmlEncode("Google Lens...");
 
@@ -86,6 +74,7 @@ button{font:inherit;padding:9px 20px;border:0;border-radius:20px;background:#a8c
 </form>
 <script>
 const data="{{{b64}}}";
+const sentKey="sent_{{{token}}}";
 document.getElementById('p').src='data:image/png;base64,'+data;
 const button=document.getElementById('b');
 function go(){try{
@@ -93,11 +82,11 @@ const bytes=Uint8Array.from(atob(data),c=>c.charCodeAt(0));
 const transfer=new DataTransfer();
 transfer.items.add(new File([bytes],'selection.png',{type:'image/png'}));
 document.getElementById('i').files=transfer.files;
-try{sessionStorage.setItem('sent','1');}catch(e){}
+try{sessionStorage.setItem(sentKey,'1');}catch(e){}
 document.getElementById('f').submit();
 }catch(e){button.hidden=false;}}
 button.onclick=go;
-let sent=false;try{sent=sessionStorage.getItem('sent')==='1';}catch(e){}
+let sent=false;try{sent=sessionStorage.getItem(sentKey)==='1';}catch(e){}
 if(sent){document.getElementById('s').textContent='';button.hidden=false;}
 else{setTimeout(()=>{button.hidden=false;},5000);go();}
 </script>
@@ -109,7 +98,6 @@ else{setTimeout(()=>{button.hidden=false;},5000);go();}
         Directory.CreateDirectory(tempDir);
         CleanupOldLensFiles(tempDir);
 
-        string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLowerInvariant();
         string filePath = Path.Combine(tempDir, $"lens-{token}.html");
         File.WriteAllText(filePath, html, Encoding.UTF8);
         return filePath;
@@ -271,46 +259,4 @@ else{setTimeout(()=>{button.hidden=false;},5000);go();}
 
         return imageData;
     }
-
-    internal static string ValidateEndpointUrl(string rawUrl)
-    {
-        if (!Uri.TryCreate(rawUrl?.Trim(), UriKind.Absolute, out Uri? uri) ||
-            (!uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
-             !(uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && uri.IsLoopback)))
-        {
-            throw new InvalidOperationException(Localization.Strings.OCRWindow_Invalid_custom_API_URL);
-        }
-
-        return uri.AbsoluteUri;
-    }
-
-    internal static string RedactSecrets(string text, string? activeKey = null)
-    {
-        if (string.IsNullOrEmpty(text))
-        {
-            return string.Empty;
-        }
-
-        string scrubbed = text;
-        if (!string.IsNullOrWhiteSpace(activeKey))
-        {
-            string trimmed = activeKey.Trim();
-            if (trimmed.Length >= 4)
-            {
-                scrubbed = scrubbed.Replace(trimmed, "[REDACTED]", StringComparison.Ordinal);
-                string escaped = Uri.EscapeDataString(trimmed);
-                if (!string.Equals(escaped, trimmed, StringComparison.Ordinal))
-                {
-                    scrubbed = scrubbed.Replace(escaped, "[REDACTED]", StringComparison.Ordinal);
-                }
-            }
-        }
-
-        scrubbed = OpenAIStyleKeyRegex().Replace(scrubbed, "[REDACTED]");
-        scrubbed = GoogleApiKeyRegex().Replace(scrubbed, "[REDACTED]");
-        scrubbed = GoogleAQKeyRegex().Replace(scrubbed, "[REDACTED]");
-        scrubbed = AuthHeaderTokenRegex().Replace(scrubbed, "$1 [REDACTED]");
-        return scrubbed;
-    }
-
 }

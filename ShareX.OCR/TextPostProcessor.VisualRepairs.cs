@@ -33,7 +33,7 @@ internal static partial class TextPostProcessor
     private static readonly int[] NeighborDx = [-1, 0, 1, -1, 1, -1, 0, 1];
     private static readonly int[] NeighborDy = [-1, -1, -1, 0, 0, 1, 1, 1];
 
-    [GeneratedRegex(@"(?i)\b(?:Ctrl|Shift|Alt|Win|Cmd|Super|Meta|Option)\b(?:\s*\+\s*(?:Ctrl|Shift|Alt|Win|Cmd|Super|Meta|Option))*\s*\+\s*(?<key>[a-z])\b")]
+    [GeneratedRegex(@"(?i:\b(?:Ctrl|Shift|Alt|Win|Cmd|Super|Meta|Option)\b(?:\s*\+\s*(?:Ctrl|Shift|Alt|Win|Cmd|Super|Meta|Option))*\s*\+\s*)(?<key>[a-z])\b")]
     private static partial Regex HotkeyLowerKeyRegex();
 
     public static List<TextReplacement> FindMergedParenReplacements(
@@ -393,6 +393,11 @@ internal static partial class TextPostProcessor
             }
 
             int keyIdx = keyGroup.Index;
+            if (!char.IsAsciiLetterLower(text[keyIdx]))
+            {
+                continue;
+            }
+
             List<int> capHeights = [];
             List<int> capTops = [];
             List<int> capBots = [];
@@ -1337,20 +1342,32 @@ internal static partial class TextPostProcessor
 
         int maxHBorder = Math.Min(3, h / 4);
         int y0 = 0;
+        bool foundTopBorder = false;
         for (int y = 0; y <= maxHBorder; y++)
         {
             if (RowBorderFraction(y) >= 0.65f)
             {
                 y0 = y + 1;
+                foundTopBorder = true;
+            }
+            else if (foundTopBorder || y >= 1)
+            {
+                break;
             }
         }
 
         int y1 = h;
+        bool foundBottomBorder = false;
         for (int y = h - 1; y >= Math.Max(0, h - 1 - maxHBorder); y--)
         {
             if (RowBorderFraction(y) >= 0.65f)
             {
                 y1 = y;
+                foundBottomBorder = true;
+            }
+            else if (foundBottomBorder || (h - 1 - y) >= 1)
+            {
+                break;
             }
         }
 
@@ -1377,20 +1394,32 @@ internal static partial class TextPostProcessor
 
         int maxWBorder = Math.Min(3, w / 10);
         int x0 = 0;
+        bool foundLeftBorder = false;
         for (int x = 0; x <= maxWBorder; x++)
         {
             if (VerticalInteriorBorderFraction(x) >= 0.45f)
             {
                 x0 = x + 1;
+                foundLeftBorder = true;
+            }
+            else if (foundLeftBorder || x >= 1)
+            {
+                break;
             }
         }
 
         int x1 = w;
+        bool foundRightBorder = false;
         for (int x = w - 1; x >= Math.Max(0, w - 1 - maxWBorder); x--)
         {
             if (VerticalInteriorBorderFraction(x) >= 0.45f)
             {
                 x1 = x;
+                foundRightBorder = true;
+            }
+            else if (foundRightBorder || (w - 1 - x) >= 1)
+            {
+                break;
             }
         }
 
@@ -1399,8 +1428,32 @@ internal static partial class TextPostProcessor
             return null;
         }
 
+        long bgR = 0;
+        long bgG = 0;
+        long bgB = 0;
+        int bgCount = 0;
+        for (int y = Math.Max(y0, yBandStart); y <= Math.Min(y1 - 1, yBandEnd); y++)
+        {
+            for (int x = Math.Max(x0, 3); x <= Math.Min(x1 - 1, w - 4); x++)
+            {
+                SKColor c = crop.GetPixel(x, y);
+                float lum = (0.299f * c.Red) + (0.587f * c.Green) + (0.114f * c.Blue);
+                if (MathF.Abs(lum - bgLum) <= 16f)
+                {
+                    bgR += c.Red;
+                    bgG += c.Green;
+                    bgB += c.Blue;
+                    bgCount++;
+                }
+            }
+        }
+
+        byte fallbackGray = (byte)Math.Clamp(MathF.Round(bgLum), 0f, 255f);
+        SKColor fillColor = bgCount > 0
+            ? new SKColor((byte)(bgR / bgCount), (byte)(bgG / bgCount), (byte)(bgB / bgCount), 255)
+            : new SKColor(fallbackGray, fallbackGray, fallbackGray, 255);
+
         SKBitmap cleaned = ImageTensor.CreateBitmap((x1 - x0) + 8, (y1 - y0) + 6);
-        SKColor fillColor = crop.GetPixel((x0 + x1) / 2, y0);
         using SKCanvas canvas = new(cleaned);
         canvas.Clear(fillColor);
         canvas.DrawBitmap(crop, new SKRect(x0, y0, x1, y1), new SKRect(4, 3, 4 + (x1 - x0), 3 + (y1 - y0)));

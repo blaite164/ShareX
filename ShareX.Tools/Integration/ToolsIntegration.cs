@@ -172,7 +172,13 @@ public static class ToolsIntegration
 
         foreach (OCRWindow window in windows)
         {
-            window.Close();
+            try
+            {
+                window.Close();
+            }
+            catch
+            {
+            }
         }
 
         return true;
@@ -197,19 +203,32 @@ public static class ToolsIntegration
 
         Dispatcher.UIThread.Post(() =>
         {
-            if (options.ClosePreviousWindow)
+            OCRWindow? window = null;
+            try
             {
-                CloseOpenOCRWindowsOnUIThread();
-            }
+                if (options.ClosePreviousWindow)
+                {
+                    CloseOpenOCRWindowsOnUIThread();
+                }
 
-            OCRWindow window = new(imageData, options, recognize, selectRegion, optionsChanged, aiOptions);
-            OpenOCRWindows.Add(window);
-            window.Closed += (_, _) =>
+                window = new OCRWindow(imageData, options, recognize, selectRegion, optionsChanged, aiOptions);
+                OpenOCRWindows.Add(window);
+                window.Closed += (_, _) =>
+                {
+                    OpenOCRWindows.Remove(window);
+                    completion.TrySetResult(window.Result);
+                };
+                window.Show();
+            }
+            catch (Exception ex)
             {
-                OpenOCRWindows.Remove(window);
-                completion.TrySetResult(window.Result);
-            };
-            window.Show();
+                if (window != null)
+                {
+                    OpenOCRWindows.Remove(window);
+                }
+
+                completion.TrySetException(ex);
+            }
         });
 
         return completion.Task;

@@ -1636,6 +1636,15 @@
   <data name="OCRWindow_API_key" xml:space="preserve">
     <value>Khóa API</value>
   </data>
+  <data name="OCRWindow_API_key_checking" xml:space="preserve">
+    <value>Đang kiểm tra khóa API...</value>
+  </data>
+  <data name="OCRWindow_API_key_connected" xml:space="preserve">
+    <value>Đã kết nối</value>
+  </data>
+  <data name="OCRWindow_API_key_invalid" xml:space="preserve">
+    <value>Khóa API không hợp lệ</value>
+  </data>
   <data name="OCRWindow_API_key_missing" xml:space="preserve">
     <value>Chưa thiết lập khóa API. Hãy mở cài đặt dịch để thêm khóa của bạn.</value>
   </data>

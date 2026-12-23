@@ -39,7 +39,8 @@ public static partial class OCRTranslationService
     [
         ("gemini-3.5-flash-lite", "minimal"),
         ("gemini-3.1-flash-lite", "minimal"),
-        ("gemini-3.6-flash", "low"),
+        ("gemini-3.6-flash", "minimal"),
+        ("gemini-4-helium", "minimal"),
         ("gemini-4-hydrogen", "low")
     ];
 
@@ -64,6 +65,7 @@ public static partial class OCRTranslationService
             new("gemini-3.5-flash-lite", "gemini-3.5-flash-lite"),
             new("gemini-3.1-flash-lite", "gemini-3.1-flash-lite"),
             new("gemini-3.6-flash", "gemini-3.6-flash"),
+            new("gemini-4-helium", "gemini-4-helium"),
             new("gemini-4-hydrogen", "gemini-4-hydrogen"),
             new("gemini-2.5-flash-lite", "gemini-2.5-flash-lite"),
             new("gemini-2.5-flash", "gemini-2.5-flash"),
@@ -198,10 +200,11 @@ public static partial class OCRTranslationService
                 ["gemini-3.5-flash-lite"] = 0,
                 ["gemini-3.1-flash-lite"] = 1,
                 ["gemini-3.6-flash"] = 2,
-                ["gemini-4-hydrogen"] = 3,
-                ["gemini-2.5-flash-lite"] = 4,
-                ["gemini-2.5-flash"] = 5,
-                ["gemini-2.5-pro"] = 6
+                ["gemini-4-helium"] = 3,
+                ["gemini-4-hydrogen"] = 4,
+                ["gemini-2.5-flash-lite"] = 5,
+                ["gemini-2.5-flash"] = 6,
+                ["gemini-2.5-pro"] = 7
             };
 
             List<OCRAIModelOption> options = [new(GeminiAutoModelId, Localization.Strings.OCRWindow_Gemini_Auto_model)];
@@ -472,7 +475,10 @@ public static partial class OCRTranslationService
 
         if (low.StartsWith("gemini-3.5-flash-lite", StringComparison.Ordinal) ||
             low.StartsWith("gemini-3.1-flash-lite", StringComparison.Ordinal) ||
+            low.StartsWith("gemini-3.6-flash", StringComparison.Ordinal) ||
             low.StartsWith("gemini-3-flash", StringComparison.Ordinal) ||
+            low.StartsWith("gemini-4-helium", StringComparison.Ordinal) ||
+            low.StartsWith("gemini-helium", StringComparison.Ordinal) ||
             low.StartsWith("gemini-flash-lite-latest", StringComparison.Ordinal))
         {
             return "minimal";
@@ -683,7 +689,7 @@ public static partial class OCRTranslationService
                 (status, body) = await SendAsync(payload);
             }
 
-            if (status == HttpStatusCode.BadRequest && payload.ContainsKey("reasoning_effort"))
+            if (status == HttpStatusCode.BadRequest && payload.ContainsKey("reasoning_effort") && body.Contains("reasoning", StringComparison.OrdinalIgnoreCase))
             {
                 foreach (string? fallbackEffort in new[] { "minimal", "low", null })
                 {
@@ -699,9 +705,13 @@ public static partial class OCRTranslationService
                     }
 
                     (status, body) = await SendAsync(retryPayload);
-                    if (status != HttpStatusCode.BadRequest)
+                    if (status == HttpStatusCode.OK)
                     {
                         ThinkingModeCache[cacheKey] = fallbackEffort;
+                        break;
+                    }
+                    if (status != HttpStatusCode.BadRequest)
+                    {
                         break;
                     }
                 }
@@ -727,7 +737,7 @@ public static partial class OCRTranslationService
                 {
                     payload["reasoning"] = new { effort = "low" };
                     (status, body) = await SendAsync(payload);
-                    if (status != HttpStatusCode.BadRequest)
+                    if (status == HttpStatusCode.OK)
                     {
                         ThinkingModeCache[cacheKey] = "low";
                     }
@@ -736,8 +746,11 @@ public static partial class OCRTranslationService
                 if (status == HttpStatusCode.BadRequest)
                 {
                     payload.Remove("reasoning");
-                    ThinkingModeCache[cacheKey] = null;
                     (status, body) = await SendAsync(payload);
+                    if (status == HttpStatusCode.OK)
+                    {
+                        ThinkingModeCache[cacheKey] = null;
+                    }
                 }
             }
         }
@@ -754,8 +767,11 @@ public static partial class OCRTranslationService
             if (status == HttpStatusCode.BadRequest && payload.ContainsKey("thinking") && body.Contains("thinking", StringComparison.OrdinalIgnoreCase))
             {
                 payload.Remove("thinking");
-                ThinkingModeCache[cacheKey] = null;
                 (status, body) = await SendAsync(payload);
+                if (status == HttpStatusCode.OK)
+                {
+                    ThinkingModeCache[cacheKey] = null;
+                }
             }
         }
         else
@@ -819,7 +835,7 @@ public static partial class OCRTranslationService
         {
         }
 
-        extracted = RedactSecrets(extracted.Trim(), apiKey);
+        extracted = EndpointSecurityHelper.RedactSecrets(extracted.Trim(), apiKey);
         return FormatProviderStatusError(providerTitle, code, extracted);
     }
 
@@ -866,9 +882,26 @@ public static partial class OCRTranslationService
             }
         }
 
-        if (expectedCount == 1)
+        if (expectedCount == 1 && cleaned.Length > 0)
         {
-            return [cleaned];
+            if (cleaned.StartsWith('"') && cleaned.EndsWith('"'))
+            {
+                try
+                {
+                    if (JsonSerializer.Deserialize<string>(cleaned) is string unwrapped)
+                    {
+                        return [unwrapped];
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            if (!cleaned.StartsWith('[') && !cleaned.StartsWith('{'))
+            {
+                return [cleaned];
+            }
         }
 
         throw new InvalidOperationException(Localization.Strings.OCRWindow_AI_unexpected_format);
