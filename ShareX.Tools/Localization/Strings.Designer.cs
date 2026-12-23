@@ -6051,6 +6051,9 @@ namespace ShareX.Tools.Localization {
         public static string OCRWindow_Translation_settings => ResourceManager.GetString("OCRWindow_Translation_settings", resourceCulture);
         public static string OCRWindow_AI_provider => ResourceManager.GetString("OCRWindow_AI_provider", resourceCulture);
         public static string OCRWindow_API_key => ResourceManager.GetString("OCRWindow_API_key", resourceCulture);
+        public static string OCRWindow_API_key_checking => ResourceManager.GetString("OCRWindow_API_key_checking", resourceCulture);
+        public static string OCRWindow_API_key_connected => ResourceManager.GetString("OCRWindow_API_key_connected", resourceCulture);
+        public static string OCRWindow_API_key_invalid => ResourceManager.GetString("OCRWindow_API_key_invalid", resourceCulture);
         public static string OCRWindow_API_key_missing => ResourceManager.GetString("OCRWindow_API_key_missing", resourceCulture);
         public static string OCRWindow_API_key_placeholder => ResourceManager.GetString("OCRWindow_API_key_placeholder", resourceCulture);
         public static string OCRWindow_Gemini_Auto_model => ResourceManager.GetString("OCRWindow_Gemini_Auto_model", resourceCulture);

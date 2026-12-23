@@ -207,7 +207,7 @@
             </Grid>
 
             <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-                <StackPanel Margin="32,32,32,0">
+                <StackPanel Margin="32,32,32,4">
                     <Image x:Name="LogoImage" Width="72" Height="72" HorizontalAlignment="Center"/>
                     <TextBlock Text="{Binding ThankYouTitle}"
                                FontSize="24"

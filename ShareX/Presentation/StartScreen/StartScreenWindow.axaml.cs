@@ -29,6 +29,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform;
+using Avalonia.Threading;
 using ShareX.AvaloniaUI.Theming;
 using ShareX.HelpersLib;
 using System;
@@ -41,6 +42,12 @@ namespace ShareX;
 
 public partial class StartScreenWindow : Window
 {
+    private const double EstimatedFrameWidth = 16;
+    private const double EstimatedFrameHeight = 40;
+    private const double WorkingAreaMargin = 24;
+    private const double MinimumMaxWidth = 320;
+    private const double MinimumMaxHeight = 200;
+
     private readonly StartScreenViewModel _viewModel;
     private readonly AvaloniaBitmap _logoBitmap;
 
@@ -58,19 +65,31 @@ public partial class StartScreenWindow : Window
         _viewModel = new StartScreenViewModel();
         DataContext = _viewModel;
 
+        // Apply an initial working-area cap before Show() so CenterScreen and the first layout pass do not
+        // size the window past the screen or let Win32 clamp ClientSize below ScrollViewer's measured viewport.
+        FitToWorkingArea();
+
         Opened += (_, _) =>
         {
-            FitToWorkingArea();
+            FitToWorkingArea(centerVertically: true);
+            Dispatcher.UIThread.Post(() => FitToWorkingArea(centerVertically: true), DispatcherPriority.Loaded);
             Activate();
         };
+        ScalingChanged += (_, _) => FitToWorkingArea();
+        PropertyChanged += OnWindowPropertyChanged;
         ThemeManager.ThemeChanged += OnThemeChanged;
         Closed += OnClosed;
     }
 
-    // The window sizes to its content and cannot be resized, so on a short screen (such as 1080p at 150%) cap it
-    // to the working area; the content then scrolls above the footer.
-    private void FitToWorkingArea()
+    // The window sizes to its content and cannot be resized, so keep MaxWidth/MaxHeight capped to the current
+    // screen's working area and clamp Position inside it; content then scrolls cleanly above the footer.
+    private void FitToWorkingArea(bool centerVertically = false)
     {
+        if (WindowState == Avalonia.Controls.WindowState.Minimized)
+        {
+            return;
+        }
+
         Screen? screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
 
         if (screen == null)
@@ -78,13 +97,58 @@ public partial class StartScreenWindow : Window
             return;
         }
 
-        double frameHeight = FrameSize is Size frame ? frame.Height - ClientSize.Height : 0;
-        double available = screen.WorkingArea.Height / screen.Scaling - frameHeight;
+        double scaling = screen.Scaling > 0 ? screen.Scaling : (RenderScaling > 0 ? RenderScaling : 1.0);
+        PixelRect work = screen.WorkingArea;
 
-        if (ClientSize.Height > available)
+        double frameWidth = FrameSize is Size frameW && frameW.Width > ClientSize.Width
+            ? frameW.Width - ClientSize.Width
+            : EstimatedFrameWidth;
+        double frameHeight = FrameSize is Size frameH && frameH.Height > ClientSize.Height
+            ? frameH.Height - ClientSize.Height
+            : EstimatedFrameHeight;
+
+        double workWidth = work.Width / scaling;
+        double workHeight = work.Height / scaling;
+        double verticalMargin = Math.Min(WorkingAreaMargin, Math.Max(0, workHeight * 0.05));
+
+        double availableWidth = Math.Max(MinimumMaxWidth, workWidth - frameWidth);
+        double availableHeight = Math.Max(MinimumMaxHeight, workHeight - frameHeight - verticalMargin);
+
+        MaxWidth = availableWidth;
+        MaxHeight = availableHeight;
+
+        if (!IsVisible)
         {
-            MaxHeight = available;
-            Position = new PixelPoint(Position.X, screen.WorkingArea.Y);
+            return;
+        }
+
+        double clientWidth = ClientSize.Width > 0 ? Math.Min(ClientSize.Width, availableWidth) : Math.Min(Width, availableWidth);
+        double clientHeight = ClientSize.Height > 0 ? Math.Min(ClientSize.Height, availableHeight) : availableHeight;
+
+        int outerWidthPx = (int)Math.Ceiling((clientWidth + frameWidth) * scaling);
+        int outerHeightPx = (int)Math.Ceiling((clientHeight + frameHeight) * scaling);
+
+        int maxX = Math.Max(work.X, work.Right - outerWidthPx);
+        int maxY = Math.Max(work.Y, work.Bottom - outerHeightPx);
+
+        int x = Math.Clamp(Position.X, work.X, maxX);
+        int y = centerVertically
+            ? work.Y + Math.Max(0, (work.Height - outerHeightPx) / 2)
+            : Math.Clamp(Position.Y, work.Y, maxY);
+
+        PixelPoint clamped = new(x, y);
+
+        if (Position != clamped)
+        {
+            Position = clamped;
+        }
+    }
+
+    private void OnWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == WindowStateProperty && WindowState == Avalonia.Controls.WindowState.Normal)
+        {
+            FitToWorkingArea();
         }
     }
 
@@ -103,6 +167,7 @@ public partial class StartScreenWindow : Window
 
     private void OnClosed(object? sender, EventArgs e)
     {
+        PropertyChanged -= OnWindowPropertyChanged;
         ThemeManager.ThemeChanged -= OnThemeChanged;
         _logoBitmap.Dispose();
         ApplicationState.Settings.ShowStartScreen = false;

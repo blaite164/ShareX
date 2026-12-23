@@ -119,8 +119,32 @@ jobs:
           $extractPath = Join-Path $env:RUNNER_TEMP "ffmpeg"
           $ffmpegPlatform = if ("${{ matrix.platform }}" -eq "ARM64") { "winarm64" } else { "win64" }
           $downloadUrl = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n${{ env.FFMPEG_VERSION }}-latest-$ffmpegPlatform-gpl-${{ env.FFMPEG_VERSION }}.zip"
-          Invoke-WebRequest -Uri $downloadUrl -OutFile $archivePath
-          Expand-Archive -Path $archivePath -DestinationPath $extractPath -Force
+          $maxAttempts = 4
+          $downloaded = $false
+          for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+            try {
+              if (Test-Path -LiteralPath $archivePath) { Remove-Item -LiteralPath $archivePath -Force }
+              if (Test-Path -LiteralPath $extractPath) { Remove-Item -LiteralPath $extractPath -Recurse -Force }
+              Write-Host "Downloading FFmpeg (attempt $attempt/$maxAttempts): $downloadUrl"
+              & curl.exe --fail --location --silent --show-error --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 --max-time 300 --output $archivePath $downloadUrl
+              if ($LASTEXITCODE -ne 0) {
+                throw "curl.exe exited with code $LASTEXITCODE."
+              }
+              Expand-Archive -Path $archivePath -DestinationPath $extractPath -Force
+              $downloaded = $true
+              break
+            }
+            catch {
+              Write-Warning "FFmpeg download attempt $attempt failed: $_"
+              if ($attempt -eq $maxAttempts) {
+                throw
+              }
+              Start-Sleep -Seconds (5 * $attempt)
+            }
+          }
+          if (-not $downloaded) {
+            throw "Failed to download FFmpeg after $maxAttempts attempts."
+          }
           $ffmpegPath = Get-ChildItem -Path $extractPath -Filter "ffmpeg.exe" -Recurse -File | Select-Object -First 1
           if ($null -eq $ffmpegPath) {
             throw "ffmpeg.exe was not found in the downloaded archive."
@@ -396,16 +420,18 @@ jobs:
         run: |
           if ($env:GITHUB_REPOSITORY -ne "ShareX/ShareX" -and $env:GITHUB_REF.StartsWith("refs/tags/v")) {
             $output = @(
-              "Unofficial ShareX fork release $env:APP_VERSION with OCR and translation overlay improvements."
+              "Unofficial ShareX fork release $env:APP_VERSION with OCR, translation, and startup window improvements."
               ""
-              "- Added 2D pixel inpainting for seamless text erasure on photos, gradients, and UI buttons."
+              "- Added 2D pixel inpainting for text erasure on photos, gradients, and UI buttons."
               "- Improved outlined, drop-shadow, and rotated text color detection, font sizing, and angle alignment."
               "- Improved Arabic mixed-script gap recovery, hyphenated Latin-Cyrillic words, Ukrainian connectors, and dropped-space recovery."
               "- Improved curved-text ribbon selection and paragraph boundary detection for headings, lists, and metadata lines."
               "- Centered single-line translated overlays vertically against visible glyph bounds."
+              "- Added a live API key connection indicator in OCR translation settings for AI providers and DeepL."
+              "- Fixed the start screen window overflowing short or scaled displays so the title bar stays on screen and all settings scroll."
               "- Fork binaries are unsigned; Windows may show an unknown-publisher warning."
               ""
-              "**Full Changelog**: [v22.6.0...v22.6.1](https://github.com/blaite164/ShareX/compare/v22.6.0...v22.6.1)"
+              "Full Changelog: [v22.6.0...v22.6.1](https://github.com/blaite164/ShareX/compare/v22.6.0...v22.6.1)"
             ) -join "`r`n"
           } else {
             $checksums = Get-ChildItem -Path "Output\" -Recurse -File

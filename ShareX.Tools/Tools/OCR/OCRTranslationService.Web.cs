@@ -556,6 +556,50 @@ public static partial class OCRTranslationService
         throw new InvalidOperationException(string.Format(Localization.Strings.OCRWindow_Provider_unexpected_response, "MyMemory"));
     }
 
+    public static async Task ValidateDeepLAPIKeyAsync(
+        string? rawApiKey,
+        string? customUrl = null,
+        CancellationToken cancellationToken = default)
+    {
+        string apiKey = CleanAPIKey(rawApiKey);
+        if (string.IsNullOrEmpty(apiKey))
+        {
+            throw new InvalidOperationException(Localization.Strings.OCRWindow_API_key_missing);
+        }
+
+        string url;
+        if (!string.IsNullOrWhiteSpace(customUrl))
+        {
+            url = customUrl.Trim();
+            if (url.EndsWith("/translate", StringComparison.OrdinalIgnoreCase))
+            {
+                url = url[..^"/translate".Length] + "/usage";
+            }
+            else if (!url.EndsWith("/usage", StringComparison.OrdinalIgnoreCase))
+            {
+                url = URLHelpers.CombineURL(url, "v2/usage");
+            }
+            url = ValidateEndpointUrl(url);
+        }
+        else
+        {
+            url = apiKey.EndsWith(":fx", StringComparison.OrdinalIgnoreCase)
+                ? "https://api-free.deepl.com/v2/usage"
+                : "https://api.deepl.com/v2/usage";
+        }
+
+        HttpClient client = HttpClientFactory.Create();
+        using HttpRequestMessage req = new(HttpMethod.Get, url);
+        req.Headers.Authorization = new AuthenticationHeaderValue("DeepL-Auth-Key", apiKey);
+
+        using HttpResponseMessage resp = await client.SendAsync(req, cancellationToken);
+        string responseText = await resp.Content.ReadAsStringAsync(cancellationToken);
+        if (!resp.IsSuccessStatusCode)
+        {
+            throw new InvalidOperationException(FormatAIErrorMessage("DeepL", resp.StatusCode, responseText, apiKey));
+        }
+    }
+
     private static async Task<IReadOnlyList<string>> TranslateDeepLBatchAsync(
         IReadOnlyList<string> texts,
         OCRTranslationRequest request,

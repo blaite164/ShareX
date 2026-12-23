@@ -1637,6 +1637,15 @@ File path: {0}</value>
   <data name="OCRWindow_API_key" xml:space="preserve">
     <value>API key</value>
   </data>
+  <data name="OCRWindow_API_key_checking" xml:space="preserve">
+    <value>Checking API key...</value>
+  </data>
+  <data name="OCRWindow_API_key_connected" xml:space="preserve">
+    <value>Connected</value>
+  </data>
+  <data name="OCRWindow_API_key_invalid" xml:space="preserve">
+    <value>Invalid API key</value>
+  </data>
   <data name="OCRWindow_API_key_missing" xml:space="preserve">
     <value>API key is not set. Open translation settings to add your key.</value>
   </data>

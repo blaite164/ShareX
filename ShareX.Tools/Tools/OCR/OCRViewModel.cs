@@ -38,6 +38,14 @@ namespace ShareX.Tools;
 public delegate Task<OCRResult> OCRRecognitionHandler(byte[] imageData);
 public delegate Task<byte[]?> OCRRegionCaptureHandler();
 
+public enum OCRAPIKeyValidationState
+{
+    None,
+    Checking,
+    Valid,
+    Invalid
+}
+
 public sealed partial class OCRViewModel : ViewModelBase, IDisposable
 {
     private sealed record CachedTranslation(
@@ -53,6 +61,7 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
     private readonly Dictionary<OCRAIProvider, IReadOnlyList<OCRAIModelOption>> _sessionAIModels = [];
     private readonly Dictionary<OCRAIProvider, string> _aiApiKeys = [];
     private readonly Dictionary<OCRAIProvider, string> _aiModels = [];
+    private readonly HashSet<string> _verifiedAPIKeys = [];
 
     private byte[] _sourceImageData;
     private SKBitmap? _sourceSkBitmap;
@@ -60,6 +69,7 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
     private OCRResult? _lastResult;
     private int _recognitionVersion;
     private CancellationTokenSource? _translationCts;
+    private CancellationTokenSource? _apiKeyValidationCts;
     private string _deepLAPIKey = string.Empty;
     private OCRAIProvider _selectedAIProvider;
     private bool _isUpdatingModels;
@@ -134,6 +144,18 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
     private string _modelRefreshStatus = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsAPIKeyChecking))]
+    [NotifyPropertyChangedFor(nameof(IsAPIKeyValid))]
+    [NotifyPropertyChangedFor(nameof(IsAPIKeyInvalid))]
+    [NotifyPropertyChangedFor(nameof(HasAPIKeyStatus))]
+    [NotifyPropertyChangedFor(nameof(APIKeyStatusText))]
+    private OCRAPIKeyValidationState _apiKeyStatus;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(APIKeyStatusText))]
+    private string _apiKeyStatusMessage = string.Empty;
+
+    [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanSearchImage))]
     private bool _isSearchingGoogleLens;
 
@@ -173,6 +195,19 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
     public bool IsAIProvider => SelectedProvider == OCRTranslationProvider.AI;
     public bool CanRefreshModels => !IsRefreshingModels && IsAIProvider;
     public bool HasModelRefreshStatus => !string.IsNullOrWhiteSpace(ModelRefreshStatus);
+    public bool IsAPIKeyChecking => ApiKeyStatus == OCRAPIKeyValidationState.Checking;
+    public bool IsAPIKeyValid => ApiKeyStatus == OCRAPIKeyValidationState.Valid;
+    public bool IsAPIKeyInvalid => ApiKeyStatus == OCRAPIKeyValidationState.Invalid;
+    public bool HasAPIKeyStatus => ApiKeyStatus != OCRAPIKeyValidationState.None;
+    public string APIKeyStatusText => ApiKeyStatus switch
+    {
+        OCRAPIKeyValidationState.Checking => Localization.Strings.OCRWindow_API_key_checking,
+        OCRAPIKeyValidationState.Valid => Localization.Strings.OCRWindow_API_key_connected,
+        OCRAPIKeyValidationState.Invalid => string.IsNullOrWhiteSpace(ApiKeyStatusMessage)
+            ? Localization.Strings.OCRWindow_API_key_invalid
+            : ApiKeyStatusMessage,
+        _ => string.Empty
+    };
     public string APIKeyVisibilityTooltip => IsAPIKeyVisible
         ? Localization.Strings.OCRWindow_Hide_API_key
         : Localization.Strings.OCRWindow_Show_API_key;
@@ -217,6 +252,7 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
 
             OnPropertyChanged();
             SaveOptions();
+            ScheduleAPIKeyValidation(immediate: false);
         }
     }
 
@@ -328,7 +364,11 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
         IsAPIKeyVisible = false;
         ModelRefreshStatus = string.Empty;
         SaveOptions();
-        if (TranslateEnabled && !IsEditingTranslation && _lastResult != null && !IsBusy)
+        if (IsEditingTranslation)
+        {
+            ScheduleAPIKeyValidation(immediate: true);
+        }
+        else if (TranslateEnabled && _lastResult != null && !IsBusy)
         {
             _ = ApplyTranslationAsync(copyIfAutoCopy: false);
         }
@@ -348,7 +388,11 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
         LoadAvailableAIModelsForCurrentProvider();
         SaveOptions();
 
-        if (TranslateEnabled && !IsEditingTranslation && _lastResult != null && !IsBusy)
+        if (IsEditingTranslation)
+        {
+            ScheduleAPIKeyValidation(immediate: true);
+        }
+        else if (TranslateEnabled && _lastResult != null && !IsBusy)
         {
             _ = ApplyTranslationAsync(copyIfAutoCopy: false);
         }
@@ -451,11 +495,13 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
         IsAPIKeyVisible = false;
         ModelRefreshStatus = string.Empty;
         IsEditingTranslation = true;
+        ScheduleAPIKeyValidation(immediate: true);
     }
 
     [RelayCommand]
     private void CloseTranslationEditor()
     {
+        CancelAPIKeyValidation();
         IsAPIKeyVisible = false;
         ModelRefreshStatus = string.Empty;
         IsEditingTranslation = false;
@@ -482,25 +528,39 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
 
         OCRAIProvider provider = _selectedAIProvider;
         string apiKey = GetActiveAIKey(provider);
+        string cacheKey = GetAPIKeyVerificationCacheKey(OCRTranslationProvider.AI, provider, apiKey);
 
+        CancelAPIKeyValidation();
         IsRefreshingModels = true;
         ModelRefreshStatus = string.Empty;
+        ApiKeyStatus = OCRAPIKeyValidationState.Checking;
+        ApiKeyStatusMessage = string.Empty;
 
         try
         {
             IReadOnlyList<OCRAIModelOption> fetched = await OCRTranslationService.FetchAIModelsAsync(provider, apiKey);
             _sessionAIModels[provider] = fetched;
+            _verifiedAPIKeys.Add(cacheKey);
 
-            if (_selectedAIProvider == provider)
+            if (SelectedProvider == OCRTranslationProvider.AI &&
+                _selectedAIProvider == provider &&
+                string.Equals(GetActiveAIKey(provider), apiKey, StringComparison.Ordinal))
             {
                 LoadAvailableAIModelsForCurrentProvider();
+                ApiKeyStatus = OCRAPIKeyValidationState.Valid;
+                ApiKeyStatusMessage = string.Empty;
             }
         }
         catch (Exception ex)
         {
-            if (_selectedAIProvider == provider)
+            _verifiedAPIKeys.Remove(cacheKey);
+            if (SelectedProvider == OCRTranslationProvider.AI &&
+                _selectedAIProvider == provider &&
+                string.Equals(GetActiveAIKey(provider), apiKey, StringComparison.Ordinal))
             {
                 ModelRefreshStatus = ex.Message;
+                ApiKeyStatus = OCRAPIKeyValidationState.Invalid;
+                ApiKeyStatusMessage = ex.Message;
             }
         }
         finally
@@ -508,6 +568,143 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
             IsRefreshingModels = false;
         }
     }
+
+    private string GetAPIKeyVerificationCacheKey(OCRTranslationProvider provider, OCRAIProvider aiProvider, string apiKey) =>
+        provider == OCRTranslationProvider.AI
+            ? $"AI|{aiProvider}|{ComputeKeyFingerprint(apiKey.Trim())}"
+            : $"{provider}|{ComputeKeyFingerprint(apiKey.Trim())}";
+
+    private void CancelAPIKeyValidation()
+    {
+        CancellationTokenSource? cts = _apiKeyValidationCts;
+        _apiKeyValidationCts = null;
+        if (cts != null)
+        {
+            try
+            {
+                cts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            cts.Dispose();
+        }
+    }
+
+    private void ScheduleAPIKeyValidation(bool immediate)
+    {
+        CancelAPIKeyValidation();
+
+        if (!IsEditingTranslation || !NeedsAPIKey)
+        {
+            ApiKeyStatus = OCRAPIKeyValidationState.None;
+            ApiKeyStatusMessage = string.Empty;
+            return;
+        }
+
+        OCRTranslationProvider provider = SelectedProvider;
+        OCRAIProvider aiProvider = _selectedAIProvider;
+        string apiKey = ActiveAPIKey;
+
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            ApiKeyStatus = OCRAPIKeyValidationState.None;
+            ApiKeyStatusMessage = string.Empty;
+            return;
+        }
+
+        string cacheKey = GetAPIKeyVerificationCacheKey(provider, aiProvider, apiKey);
+        if (_verifiedAPIKeys.Contains(cacheKey))
+        {
+            ApiKeyStatus = OCRAPIKeyValidationState.Valid;
+            ApiKeyStatusMessage = string.Empty;
+            return;
+        }
+
+        CancellationTokenSource cts = new();
+        _apiKeyValidationCts = cts;
+        _ = ValidateAPIKeyAsync(provider, aiProvider, apiKey, cacheKey, immediate ? 0 : 450, cts);
+    }
+
+    private async Task ValidateAPIKeyAsync(
+        OCRTranslationProvider provider,
+        OCRAIProvider aiProvider,
+        string apiKey,
+        string cacheKey,
+        int delayMs,
+        CancellationTokenSource cts)
+    {
+        CancellationToken token = cts.Token;
+
+        try
+        {
+            if (delayMs > 0)
+            {
+                await Task.Delay(delayMs, token);
+            }
+
+            if (token.IsCancellationRequested || !IsActiveKeyStillCurrent(provider, aiProvider, apiKey))
+            {
+                return;
+            }
+
+            ApiKeyStatus = OCRAPIKeyValidationState.Checking;
+            ApiKeyStatusMessage = string.Empty;
+
+            if (provider == OCRTranslationProvider.AI)
+            {
+                IReadOnlyList<OCRAIModelOption> fetched = await OCRTranslationService.FetchAIModelsAsync(aiProvider, apiKey, token);
+                _sessionAIModels[aiProvider] = fetched;
+
+                if (token.IsCancellationRequested || !IsActiveKeyStillCurrent(provider, aiProvider, apiKey))
+                {
+                    return;
+                }
+
+                LoadAvailableAIModelsForCurrentProvider();
+            }
+            else if (provider == OCRTranslationProvider.DeepL)
+            {
+                await OCRTranslationService.ValidateDeepLAPIKeyAsync(apiKey, _options.DeepLCustomURL, token);
+
+                if (token.IsCancellationRequested || !IsActiveKeyStillCurrent(provider, aiProvider, apiKey))
+                {
+                    return;
+                }
+            }
+
+            _verifiedAPIKeys.Add(cacheKey);
+            ApiKeyStatus = OCRAPIKeyValidationState.Valid;
+            ApiKeyStatusMessage = string.Empty;
+            ModelRefreshStatus = string.Empty;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            _verifiedAPIKeys.Remove(cacheKey);
+            if (!token.IsCancellationRequested && IsActiveKeyStillCurrent(provider, aiProvider, apiKey))
+            {
+                ApiKeyStatus = OCRAPIKeyValidationState.Invalid;
+                ApiKeyStatusMessage = ex.Message;
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_apiKeyValidationCts, cts))
+            {
+                _apiKeyValidationCts = null;
+                cts.Dispose();
+            }
+        }
+    }
+
+    private bool IsActiveKeyStillCurrent(OCRTranslationProvider provider, OCRAIProvider aiProvider, string apiKey) =>
+        IsEditingTranslation &&
+        SelectedProvider == provider &&
+        (provider != OCRTranslationProvider.AI || _selectedAIProvider == aiProvider) &&
+        string.Equals(ActiveAPIKey, apiKey, StringComparison.Ordinal);
 
     private async Task RecognizeAsync()
     {
@@ -930,6 +1127,7 @@ public sealed partial class OCRViewModel : ViewModelBase, IDisposable
     {
         ++_recognitionVersion;
         CancelTranslation();
+        CancelAPIKeyValidation();
         SourceImage?.Dispose();
         _rotatedSourceImage?.Dispose();
         _sourceSkBitmap?.Dispose();
