@@ -684,12 +684,32 @@ internal sealed class TextDetector : IDisposable
             return null;
         }
 
+        double meanX = 0;
         double meanY = 0;
+        double minX = double.MaxValue, maxX = double.MinValue;
+        double minY = double.MaxValue, maxY = double.MinValue;
         for (int i = 0; i < n; i++)
         {
-            meanY += points[i].Y;
+            double px = points[i].X;
+            double py = points[i].Y;
+            meanX += px;
+            meanY += py;
+            if (px < minX) minX = px;
+            if (px > maxX) maxX = px;
+            if (py < minY) minY = py;
+            if (py > maxY) maxY = py;
         }
+        meanX /= n;
         meanY /= n;
+
+        // TryUnwarpArcCrop assumes a horizontal arch (top or bottom arc). Reject tall vertical
+        // text columns (e.g. vertical CJK with furigana or slight skew) that are not circular seals.
+        double bboxW = maxX - minX;
+        double bboxH = maxY - minY;
+        if (bboxH > bboxW * 1.4 && aSpanDeg < 135.0)
+        {
+            return null;
+        }
 
         bool centerBelow = cy > meanY;
         int nBins = Math.Clamp((int)(aSpan * rMid / 6.0), 10, 60);
@@ -723,7 +743,7 @@ internal sealed class TextDetector : IDisposable
             }
         }
 
-        if (binThicks.Count < 4)
+        if (binThicks.Count < Math.Max(5, (int)(nBins * 0.55)))
         {
             return null;
         }
@@ -733,7 +753,39 @@ internal sealed class TextDetector : IDisposable
         double medThick = binThicks[binThicks.Count / 2];
         rMid = binMids[binMids.Count / 2];
         double sagitta = rMid * (1.0 - Math.Cos(Math.Min(aSpan, Math.PI) * 0.5));
-        if (medThick < 4.0 || medThick > rMid * 0.75 || sagitta < Math.Max(6.0, medThick * 0.35))
+        if (medThick < 4.0 || medThick > rMid * 0.75 || sagitta < Math.Max(7.0, medThick * 0.40))
+        {
+            return null;
+        }
+
+        // On a genuine circular arc, every angular bin sits at nearly the same radius and the
+        // circle fit has much lower residual than a straight line through the points.
+        double midSpread = SortedPercentile(binMids, 0.90) - SortedPercentile(binMids, 0.10);
+        if (midSpread > Math.Max(medThick * 0.85, sagitta * 0.55))
+        {
+            return null;
+        }
+
+        double circleErrSq = 0;
+        double sxx = 0, syy = 0, sxy = 0;
+        for (int i = 0; i < n; i++)
+        {
+            double dr = dists[i] - rMid;
+            circleErrSq += dr * dr;
+            double dx = points[i].X - meanX;
+            double dy = points[i].Y - meanY;
+            sxx += dx * dx;
+            syy += dy * dy;
+            sxy += dx * dy;
+        }
+
+        double circleRms = Math.Sqrt(circleErrSq / n);
+        double trace = (sxx + syy) / n;
+        double det = ((sxx * syy) - (sxy * sxy)) / ((double)n * n);
+        double disc = Math.Sqrt(Math.Max(0.0, (trace * trace) - (4.0 * det)));
+        double lineVar = Math.Max(0.0, 0.5 * (trace - disc));
+        double lineRms = Math.Sqrt(lineVar);
+        if (lineRms <= 1e-3 || circleRms >= lineRms * 0.72)
         {
             return null;
         }

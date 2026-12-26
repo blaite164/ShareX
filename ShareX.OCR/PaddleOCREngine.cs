@@ -561,7 +561,8 @@ public sealed partial class PaddleOCREngine : IDisposable
                 }
 
                 if (txt.Length == 0 || score < 0.82f || hasLargeGap ||
-                    (txt.Length <= 2 && aspect >= 2.2f && score < 0.94f))
+                    (txt.Length <= 2 && aspect >= 2.2f && score < 0.94f) ||
+                    (flippedForReading[i] && (score < 0.90f || (aspect >= 4.0f && txt.Length <= 4))))
                 {
                     v6Indices.Add(i);
                 }
@@ -571,6 +572,58 @@ public sealed partial class PaddleOCREngine : IDisposable
             {
                 SKBitmap[] v6Crops = [.. v6Indices.Select(i => crops[i])];
                 RecognizedLine[] v6Details = v6Recognizer.RecognizeCrops(v6Crops);
+
+                // If TryFlippedRotated flipped a vertical/rotated crop on low-confidence eslav output,
+                // also test its original (unflipped) orientation with the CJK recognizer so vertical CJK
+                // columns are never stuck upside-down.
+                List<int> unflipCheckV6Pos = [];
+                SKBitmap?[] unflippedCrops = [];
+                try
+                {
+                    for (int k = 0; k < v6Indices.Count; k++)
+                    {
+                        if (flippedForReading[v6Indices[k]])
+                        {
+                            unflipCheckV6Pos.Add(k);
+                        }
+                    }
+
+                    if (unflipCheckV6Pos.Count > 0)
+                    {
+                        unflippedCrops = new SKBitmap?[unflipCheckV6Pos.Count];
+                        for (int u = 0; u < unflipCheckV6Pos.Count; u++)
+                        {
+                            unflippedCrops[u] = ImageTensor.Rotate180(crops[v6Indices[unflipCheckV6Pos[u]]]);
+                        }
+
+                        RecognizedLine[] unflippedDetails = v6Recognizer.RecognizeCrops([.. unflippedCrops.Select(static c => c!)]);
+                        for (int u = 0; u < unflipCheckV6Pos.Count; u++)
+                        {
+                            int k = unflipCheckV6Pos[u];
+                            int idx = v6Indices[k];
+                            RecognizedLine origCand = v6Details[k];
+                            RecognizedLine unflippedCand = unflippedDetails[u];
+                            if (TextPostProcessor.HasCjk(unflippedCand.Text) && unflippedCand.Score >= 0.65f &&
+                                (!TextPostProcessor.HasCjk(origCand.Text) ||
+                                 unflippedCand.Text.Length > origCand.Text.Length ||
+                                 unflippedCand.Score > origCand.Score + 0.02f))
+                            {
+                                crops[idx].Dispose();
+                                crops[idx] = unflippedCrops[u]!;
+                                unflippedCrops[u] = null;
+                                flippedForReading[idx] = false;
+                                v6Details[k] = unflippedCand;
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    foreach (SKBitmap? uc in unflippedCrops)
+                    {
+                        uc?.Dispose();
+                    }
+                }
 
                 for (int k = 0; k < v6Indices.Count; k++)
                 {
@@ -758,7 +811,87 @@ public sealed partial class PaddleOCREngine : IDisposable
             });
         }
 
+        FilterVerticalCjkFuriganaRegions(regions);
         return new OCRResult(regions);
+    }
+
+    private static void FilterVerticalCjkFuriganaRegions(List<OCRTextRegion> regions)
+    {
+        if (regions.Count < 3)
+        {
+            return;
+        }
+
+        // Collect main vertical CJK columns (tategaki).
+        List<(int Index, SKRect Bounds, float Width, float Height)> mainColumns = [];
+        for (int i = 0; i < regions.Count; i++)
+        {
+            OCRTextRegion r = regions[i];
+            if (!TextPostProcessor.HasCjk(r.Text))
+            {
+                continue;
+            }
+
+            SKRect b = r.Bounds;
+            if (b.Height >= b.Width * 1.8f && b.Width >= 14f && r.Text.Length >= 3)
+            {
+                mainColumns.Add((i, b, b.Width, b.Height));
+            }
+        }
+
+        if (mainColumns.Count < 2)
+        {
+            return;
+        }
+
+        List<float> widths = [.. mainColumns.Select(static c => c.Width).Order()];
+        float medianColW = widths[widths.Count / 2];
+        float maxFuriganaW = medianColW * 0.58f;
+
+        HashSet<int> toRemove = [];
+        for (int i = 0; i < regions.Count; i++)
+        {
+            OCRTextRegion r = regions[i];
+            SKRect b = r.Bounds;
+
+            // Furigana (ruby) sits as a narrow vertical strip right along the right edge of a main vertical CJK column.
+            if (b.Width > maxFuriganaW || b.Width > b.Height * 1.15f)
+            {
+                continue;
+            }
+
+            foreach (var col in mainColumns)
+            {
+                if (col.Index == i || b.Height > col.Height * 0.5f)
+                {
+                    continue;
+                }
+
+                bool horizontallyAdjacentRight =
+                    b.Left >= col.Bounds.Right - (col.Width * 0.45f) &&
+                    b.Left <= col.Bounds.Right + (col.Width * 0.60f);
+                bool verticallyInside =
+                    b.Top >= col.Bounds.Top - (col.Width * 0.5f) &&
+                    b.Bottom <= col.Bounds.Bottom + (col.Width * 0.5f);
+
+                if (horizontallyAdjacentRight && verticallyInside)
+                {
+                    toRemove.Add(i);
+                    break;
+                }
+            }
+        }
+
+        if (toRemove.Count > 0)
+        {
+            for (int i = regions.Count - 1; i >= 0; i--)
+            {
+                if (toRemove.Contains(i))
+                {
+                    regions.RemoveAt(i);
+                }
+            }
+        }
     }
 
     private static void TryExtractDominantBandFromTallCrops(
@@ -811,13 +944,14 @@ public sealed partial class PaddleOCREngine : IDisposable
                 int idx = bandCandidates[k].CropIndex;
                 RecognizedLine cand = candDetails[k];
                 string trimmed = cand.Text.Trim();
-                if (trimmed.Length < 3 || IsRepeatingGeometricNoise(trimmed, cand.Score, isRotated[idx], hasReliableText: true))
+                if (trimmed.Length < 3 || trimmed.Count(char.IsLetterOrDigit) < 3 ||
+                    IsRepeatingGeometricNoise(trimmed, cand.Score, isRotated[idx], hasReliableText: true))
                 {
                     continue;
                 }
 
                 float origScore = details[idx].Score;
-                if (cand.Score < Math.Max(0.65f, origScore + 0.12f))
+                if (cand.Score < Math.Max(0.75f, origScore + 0.12f))
                 {
                     continue;
                 }
@@ -1106,10 +1240,14 @@ public sealed partial class PaddleOCREngine : IDisposable
                 RecognizedLine orig = details[idx];
                 RecognizedLine flipped = flippedDetails[k];
 
-                if (flipped.Text.Length > 0 && (flipped.Score > orig.Score + 0.03f || orig.Text.Length == 0))
+                if (flipped.Text.Length > 0 &&
+                    flipped.Score >= (orig.Text.Length == 0 ? 0.68f : 0.72f) &&
+                    (flipped.Score > orig.Score + 0.03f || orig.Text.Length == 0))
                 {
                     float aspect = crops[idx].Width / Math.Max(1f, crops[idx].Height);
-                    if (aspect >= 3.0f && flipped.Text.Count(char.IsLetterOrDigit) < 2)
+                    int alnumCount = flipped.Text.Count(char.IsLetterOrDigit);
+                    if ((aspect >= 3.0f && alnumCount < 2) ||
+                        (aspect >= 8.0f && (alnumCount < 3 || flipped.Score < 0.78f)))
                     {
                         continue;
                     }

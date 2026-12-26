@@ -202,12 +202,33 @@ public sealed class OCRResult
     private static List<OCRTextLine> GroupVerticalColumns(IReadOnlyList<OCRTextRegion> regions)
     {
         bool rightToLeft = regions.Any(r => r.Text.Any(IsCjkOrFullwidth));
-        float medianW = Median(regions.Select(GetRegionLineHeight));
+        List<OCRTextRegion> horizontalRegions = [];
+        List<OCRTextRegion> verticalRegions = [];
+
+        foreach (OCRTextRegion region in regions)
+        {
+            if (IsHorizontalRegion(region))
+            {
+                horizontalRegions.Add(region);
+            }
+            else
+            {
+                verticalRegions.Add(region);
+            }
+        }
+
+        if (verticalRegions.Count == 0)
+        {
+            verticalRegions = [.. regions];
+            horizontalRegions.Clear();
+        }
+
+        float medianW = Median(verticalRegions.Select(GetRegionLineHeight));
         float colTolerance = Math.Max(6f, medianW * 0.55f);
 
         IOrderedEnumerable<OCRTextRegion> sorted = rightToLeft
-            ? regions.OrderByDescending(r => r.Bounds.MidX).ThenBy(r => r.Bounds.Top)
-            : regions.OrderBy(r => r.Bounds.MidX).ThenBy(r => r.Bounds.Top);
+            ? verticalRegions.OrderByDescending(r => r.Bounds.MidX).ThenBy(r => r.Bounds.Top)
+            : verticalRegions.OrderBy(r => r.Bounds.MidX).ThenBy(r => r.Bounds.Top);
 
         List<List<OCRTextRegion>> groups = [];
         List<float> colCenters = [];
@@ -237,12 +258,63 @@ public sealed class OCRResult
         }
 
         IEnumerable<(OCRTextLine Line, float CenterX)> projected = groups.Select((group, idx) => (Line: CreateVerticalLine(group), CenterX: colCenters[idx]));
-        List<OCRTextLine> lines =
+        List<OCRTextLine> verticalLines = MarkVerticalParagraphs(
         [
             .. (rightToLeft ? projected.OrderByDescending(entry => entry.CenterX) : projected.OrderBy(entry => entry.CenterX))
                 .Select(entry => entry.Line)
-        ];
-        return MarkVerticalParagraphs(lines, rightToLeft);
+        ], rightToLeft);
+
+        if (horizontalRegions.Count == 0)
+        {
+            return verticalLines;
+        }
+
+        float verticalTop = verticalLines.Min(l => l.Bounds.Top);
+        float verticalBottom = verticalLines.Max(l => l.Bounds.Bottom);
+        List<OCRTextLine> headers = [];
+        List<OCRTextLine> footers = [];
+
+        foreach (OCRTextRegion hRegion in horizontalRegions.OrderBy(r => r.Bounds.Top).ThenBy(r => r.Bounds.Left))
+        {
+            OCRTextLine hLine = CreateLine([hRegion]) with { StartsParagraph = true };
+            if (hRegion.Bounds.MidY <= verticalTop + medianW)
+            {
+                headers.Add(hLine);
+            }
+            else if (hRegion.Bounds.MidY >= verticalBottom - medianW)
+            {
+                footers.Add(hLine);
+            }
+            else
+            {
+                headers.Add(hLine);
+            }
+        }
+
+        List<OCRTextLine> combined = new(headers.Count + verticalLines.Count + footers.Count);
+        for (int i = 0; i < headers.Count; i++)
+        {
+            combined.Add(i == 0 ? headers[i] with { StartsParagraph = false } : headers[i]);
+        }
+
+        for (int i = 0; i < verticalLines.Count; i++)
+        {
+            OCRTextLine line = verticalLines[i];
+            if (i == 0 && headers.Count > 0)
+            {
+                line = line with { StartsParagraph = true };
+            }
+            combined.Add(line);
+        }
+
+        combined.AddRange(footers);
+        return combined;
+    }
+
+    private static bool IsHorizontalRegion(OCRTextRegion region)
+    {
+        (float width, float height) = GetOrientedSize(region);
+        return width >= height * 1.5f && region.Text.Length >= 2;
     }
 
     private static bool IsVerticalLayout(IReadOnlyList<OCRTextRegion> regions)
@@ -273,11 +345,16 @@ public sealed class OCRResult
     {
         if (region.Points.Length >= 4)
         {
-            float width = Math.Max(SKPoint.Distance(region.Points[0], region.Points[1]), SKPoint.Distance(region.Points[3], region.Points[2]));
-            float height = Math.Max(SKPoint.Distance(region.Points[0], region.Points[3]), SKPoint.Distance(region.Points[1], region.Points[2]));
-            if (width > 0f && height > 0f)
+            SKPoint edge01 = region.Points[1] - region.Points[0];
+            float edge01Len = Math.Max(edge01.Length, SKPoint.Distance(region.Points[3], region.Points[2]));
+            float edge03Len = Math.Max(SKPoint.Distance(region.Points[0], region.Points[3]), SKPoint.Distance(region.Points[1], region.Points[2]));
+            if (edge01Len > 0f && edge03Len > 0f)
             {
-                return (width, height);
+                // Geometry.OrderBox sorts corners by X, so a slightly clockwise-tilted vertical column
+                // has Points[0]->Points[1] running vertically. Swap dimensions when edge01 is steeper than 45 deg.
+                return MathF.Abs(edge01.Y) > MathF.Abs(edge01.X)
+                    ? (edge03Len, edge01Len)
+                    : (edge01Len, edge03Len);
             }
         }
 

@@ -154,6 +154,19 @@ internal sealed class TextRecognizer : IDisposable
             lineWidth = width;
             lineHeight = height;
             angleDeg = MathF.Atan2(xEdge.Y, xEdge.X) * (180f / MathF.PI);
+
+            // Geometry.OrderBox orders corners by X, so a vertical column tilted slightly clockwise
+            // (+2..+30 deg) has box[0] at bottom-left and box[1] at top-left, making xEdge point
+            // upward (-90..-60 deg). Orient it top-to-bottom so vertical CJK reads upright; genuine
+            // upward-reading rotated Latin/Cyrillic text is still handled by TryFlippedRotated.
+            if (angleDeg < -60f && lineWidth >= lineHeight * VerticalTextRatio)
+            {
+                origin = box[2];
+                xEdge = box[3] - box[2];
+                yEdge = box[1] - box[2];
+                angleDeg = MathF.Atan2(xEdge.Y, xEdge.X) * (180f / MathF.PI);
+            }
+
             isRotatedOrVertical = MathF.Abs(angleDeg) >= 4f;
         }
 
