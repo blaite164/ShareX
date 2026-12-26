@@ -426,6 +426,7 @@ jobs:
               ""
               "- Fixed curved-text detection misfiring on tall, narrow vertical blocks (such as C-shaped merged manga speech bubbles) by rejecting tall vertical shapes regardless of arc angle."
               "- Added adaptive upscaling (up to 4x, targeting ~180 px width) for very narrow portrait crops (< 90 px wide) so PaddleOCR separates adjacent vertical CJK columns instead of merging them horizontally."
+              "- Fixed vertical Japanese and CJK translation splitting every column into its own paragraph by skipping horizontal left-margin indentation checks on vertical columns."
               ""
               "### Main features over upstream ShareX"
               ""

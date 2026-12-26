@@ -657,7 +657,8 @@ internal static class OCRTranslationOverlayBuilder
         {
             MutableBlock prev = blocks[i - 1];
             MutableBlock cur = blocks[i];
-            if (cur.StartsParagraph || cur.SameRow || prev.IsMultiColumnRow || cur.IsMultiColumnRow)
+            if (cur.StartsParagraph || cur.SameRow || prev.IsMultiColumnRow || cur.IsMultiColumnRow ||
+                prev.IsVerticalSource || cur.IsVerticalSource)
             {
                 continue;
             }
