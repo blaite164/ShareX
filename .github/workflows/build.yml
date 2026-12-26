@@ -424,9 +424,9 @@ jobs:
               ""
               "### What changed in $env:APP_VERSION"
               ""
-              "- Fixed curved-text detection misfiring on tall, narrow vertical blocks (such as C-shaped merged manga speech bubbles) by rejecting tall vertical shapes regardless of arc angle."
-              "- Added adaptive upscaling (up to 4x, targeting ~180 px width) for very narrow portrait crops (< 90 px wide) so PaddleOCR separates adjacent vertical CJK columns instead of merging them horizontally."
-              "- Fixed vertical Japanese and CJK translation splitting every column into its own paragraph by skipping horizontal left-margin indentation checks on vertical columns."
+              "- Added vertical CJK cluster recovery inside PaddleOCR for tightly spaced manga speech bubbles where the detector splits vertical columns horizontally, while keeping horizontal CJK menus, lists, and paragraphs untouched."
+              "- Tightened bounding boxes on straight vertical columns to remove horizontal unclip overlap between neighboring columns and fixed stale Bounds caching when updating region points."
+              "- Added optional automatic Windows OCR fallback for suspicious vertical CJK results in PaddleOCR mode when a matching ja or zh Windows OCR language pack is installed."
               ""
               "### Main features over upstream ShareX"
               ""
@@ -438,7 +438,7 @@ jobs:
               ""
               "Note: Fork binaries are unsigned, so Windows SmartScreen may show an unknown-publisher warning."
               ""
-              "Full Changelog: [v22.6.3...v22.6.4](https://github.com/blaite164/ShareX/compare/v22.6.3...v22.6.4)"
+              "Full Changelog: [v22.6.4...v22.6.5](https://github.com/blaite164/ShareX/compare/v22.6.4...v22.6.5)"
             ) -join "`r`n"
           } else {
             $checksums = Get-ChildItem -Path "Output\" -Recurse -File
