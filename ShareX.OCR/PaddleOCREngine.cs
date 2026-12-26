@@ -249,8 +249,18 @@ public sealed partial class PaddleOCREngine : IDisposable
         }
 
         using SKBitmap opaque = ImageTensor.ToOpaqueBgra(bitmap);
-        float scale = (opaque.Width < 110 || opaque.Height < 110 || (opaque.Height < 180 && opaque.Width < 500)) ? 2f : 1f;
-        using SKBitmap? upscaled = scale > 1f ? ImageTensor.Resize(opaque, opaque.Width * 2, opaque.Height * 2) : null;
+        float scale = 1f;
+        if (opaque.Width < 110 || opaque.Height < 110 || (opaque.Height < 180 && opaque.Width < 500))
+        {
+            // Very narrow portrait crops (e.g. tight manga speech bubbles < 90px wide) need upscaling
+            // to ~180px width so the DB detector separates adjacent vertical columns instead of merging them horizontally.
+            scale = (opaque.Height > opaque.Width * 1.2f && opaque.Width < 90)
+                ? Math.Clamp(180f / opaque.Width, 2f, 4f)
+                : 2f;
+        }
+        using SKBitmap? upscaled = scale > 1f
+            ? ImageTensor.Resize(opaque, (int)MathF.Round(opaque.Width * scale), (int)MathF.Round(opaque.Height * scale))
+            : null;
         SKBitmap work = upscaled ?? opaque;
 
         using SKBitmap padded = ImageTensor.PadEdge(work, EdgePadding);

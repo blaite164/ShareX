@@ -703,10 +703,10 @@ internal sealed class TextDetector : IDisposable
         meanY /= n;
 
         // TryUnwarpArcCrop assumes a horizontal arch (top or bottom arc). Reject tall vertical
-        // text columns (e.g. vertical CJK with furigana or slight skew) that are not circular seals.
+        // components (e.g. vertical CJK columns or C-shaped merged manga bubbles).
         double bboxW = maxX - minX;
         double bboxH = maxY - minY;
-        if (bboxH > bboxW * 1.4 && aSpanDeg < 135.0)
+        if (bboxH > bboxW * 1.4)
         {
             return null;
         }
