@@ -427,6 +427,7 @@ jobs:
               "- Added vertical CJK cluster recovery inside PaddleOCR for tightly spaced manga speech bubbles where the detector splits vertical columns horizontally, while keeping horizontal CJK menus, lists, and paragraphs untouched."
               "- Tightened bounding boxes on straight vertical columns to remove horizontal unclip overlap between neighboring columns and fixed stale Bounds caching when updating region points."
               "- Added optional automatic Windows OCR fallback for suspicious vertical CJK results in PaddleOCR mode when a matching ja or zh Windows OCR language pack is installed."
+              "- Sped up Google Translate on tables and multi-chunk captures (~4x faster) by removing redundant row markers for Google, parallelizing chunks/fallbacks, and batching marker-fallback retries across all providers."
               ""
               "### Main features over upstream ShareX"
               ""

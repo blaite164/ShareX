@@ -56,7 +56,10 @@ public static partial class OCRTranslationService
         string targetLanguage,
         CancellationToken cancellationToken)
     {
-        List<string> results = new(texts.Count);
+        List<List<string>> chunks = [];
+        List<(int OutputIndex, string[] Pieces)> oversized = [];
+        List<int> chunkOutputIndices = [];
+        int outputCount = 0;
         int index = 0;
 
         while (index < texts.Count)
@@ -64,20 +67,7 @@ public static partial class OCRTranslationService
             string current = texts[index];
             if (Uri.EscapeDataString(current).Length + 3 > 1600)
             {
-                StringBuilder combined = new();
-                foreach (string piece in SplitTextByCharBudget(current, 450))
-                {
-                    IReadOnlyList<string> part = await TranslateGoogleChunkAsync([piece], targetLanguage, cancellationToken);
-                    if (part.Count > 0 && part[0].Length > 0)
-                    {
-                        if (combined.Length > 0 && !char.IsWhiteSpace(combined[^1]) && !char.IsWhiteSpace(part[0][0]))
-                        {
-                            combined.Append(' ');
-                        }
-                        combined.Append(part[0]);
-                    }
-                }
-                results.Add(combined.ToString());
+                oversized.Add((outputCount++, SplitTextByCharBudget(current, 450).ToArray()));
                 index++;
                 continue;
             }
@@ -99,10 +89,58 @@ public static partial class OCRTranslationService
                 index++;
             }
 
-            IReadOnlyList<string> chunkTranslated = await TranslateGoogleChunkAsync(chunk, targetLanguage, cancellationToken);
-            results.AddRange(chunkTranslated);
+            chunkOutputIndices.Add(outputCount);
+            outputCount += chunk.Count;
+            chunks.Add(chunk);
         }
 
+        string[] results = new string[outputCount];
+        Task[] tasks = new Task[chunks.Count + oversized.Count];
+
+        for (int c = 0; c < chunks.Count; c++)
+        {
+            List<string> chunk = chunks[c];
+            int outStart = chunkOutputIndices[c];
+            tasks[c] = Task.Run(async () =>
+            {
+                IReadOnlyList<string> chunkTranslated = await TranslateGoogleChunkAsync(chunk, targetLanguage, cancellationToken);
+                for (int i = 0; i < chunkTranslated.Count; i++)
+                {
+                    results[outStart + i] = chunkTranslated[i];
+                }
+            }, cancellationToken);
+        }
+
+        for (int o = 0; o < oversized.Count; o++)
+        {
+            (int outIndex, string[] pieces) = oversized[o];
+            tasks[chunks.Count + o] = Task.Run(async () =>
+            {
+                string[] translatedPieces = new string[pieces.Length];
+                await Task.WhenAll(Enumerable.Range(0, pieces.Length).Select(async p =>
+                {
+                    IReadOnlyList<string> part = await TranslateGoogleChunkAsync([pieces[p]], targetLanguage, cancellationToken);
+                    translatedPieces[p] = part.Count > 0 ? part[0] : string.Empty;
+                }));
+
+                StringBuilder combined = new();
+                foreach (string piece in translatedPieces)
+                {
+                    if (piece.Length == 0)
+                    {
+                        continue;
+                    }
+                    if (combined.Length > 0 && !char.IsWhiteSpace(combined[^1]) && !char.IsWhiteSpace(piece[0]))
+                    {
+                        combined.Append(' ');
+                    }
+                    combined.Append(piece);
+                }
+                results[outIndex] = combined.ToString();
+            }, cancellationToken);
+        }
+
+        await Task.WhenAll(tasks);
         return results;
     }
 
@@ -126,10 +164,10 @@ public static partial class OCRTranslationService
         catch
         {
             string[] fallbackResults = new string[chunk.Count];
-            for (int i = 0; i < chunk.Count; i++)
+            await Task.WhenAll(Enumerable.Range(0, chunk.Count).Select(async i =>
             {
                 fallbackResults[i] = await TranslateGoogleGtxSingleAsync(chunk[i], targetLanguage, cancellationToken);
-            }
+            }));
             return fallbackResults;
         }
     }

@@ -357,11 +357,13 @@ public static partial class OCRTranslationService
                 }
 
                 int rowSegmentCount = end - start;
-                string[]? markers = rowSegmentCount > 1 ? CreateSegmentMarkers(rowSegmentCount) : null;
+                // Google natively translates each `&q=` entry independently inside one batch request,
+                // so wrapping table cells in boundary markers only bloats the URL, causes marker drops,
+                // and triggers slow retry waves. MyMemory also has a 500-byte per-query limit.
+                bool useMarkers = rowSegmentCount > 1 && request.Provider != OCRTranslationProvider.Google;
+                string[]? markers = useMarkers ? CreateSegmentMarkers(rowSegmentCount) : null;
                 string rowText = markers == null ? segments[start] : JoinMarkedSegments(segments, start, rowSegmentCount, markers);
 
-                // MyMemory limits a query to 500 UTF-8 bytes. Keep the marker-based row
-                // request below that limit; otherwise translate the cells separately.
                 if (markers != null && request.Provider == OCRTranslationProvider.MyMemory &&
                     Encoding.UTF8.GetByteCount(rowText) > MyMemoryMaxQueryBytes)
                 {
@@ -405,6 +407,8 @@ public static partial class OCRTranslationService
         }
 
         IReadOnlyList<string> translatedUnits = await TranslateBatchAsync(translationUnits, request, cancellationToken);
+        List<(int Start, int Count)> retryGroups = [];
+
         for (int groupIndex = 0; groupIndex < groups.Count; groupIndex++)
         {
             (int start, int count, string[]? markers) = groups[groupIndex];
@@ -418,16 +422,8 @@ public static partial class OCRTranslationService
                     continue;
                 }
 
-                // A provider may rewrite or drop the boundary tokens. Retry the cells
-                // independently instead of risking text being assigned to the wrong box.
-                string[] cellTexts = segments.Skip(start).Take(count).ToArray();
-                IReadOnlyList<string> independentTranslations = await TranslateBatchAsync(cellTexts, request, cancellationToken);
-                for (int cell = 0; cell < count; cell++)
-                {
-                    output[start + cell] = cell < independentTranslations.Count
-                        ? independentTranslations[cell]
-                        : cellTexts[cell];
-                }
+                // Defer failed marker groups so they are retried together in one batch call.
+                retryGroups.Add((start, count));
                 continue;
             }
 
@@ -446,6 +442,31 @@ public static partial class OCRTranslationService
 
             string[] translatedSegments = SplitTranslationByLayout(translated, weights);
             Array.Copy(translatedSegments, 0, output, start, count);
+        }
+
+        if (retryGroups.Count > 0)
+        {
+            List<string> retryTexts = [];
+            foreach ((int start, int count) in retryGroups)
+            {
+                for (int cell = start; cell < start + count; cell++)
+                {
+                    retryTexts.Add(segments[cell]);
+                }
+            }
+
+            IReadOnlyList<string> retryTranslations = await TranslateBatchAsync(retryTexts, request, cancellationToken);
+            int cursor = 0;
+            foreach ((int start, int count) in retryGroups)
+            {
+                for (int cell = 0; cell < count; cell++)
+                {
+                    output[start + cell] = cursor < retryTranslations.Count
+                        ? retryTranslations[cursor]
+                        : retryTexts[cursor];
+                    cursor++;
+                }
+            }
         }
 
         return output;
