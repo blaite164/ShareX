@@ -323,17 +323,30 @@ public sealed partial class PaddleOCREngine : IDisposable
             }
 
             SKBitmap[] readyCrops = Array.ConvertAll(crops, static c => c!);
+            OCRResult result;
             if (scriptMode != OCRScriptMode.Auto && ResolveRecognizerForMode(scriptMode) is { } forcedRecognizer)
             {
-                return RecognizeSinglePack(forcedRecognizer, bitmap.Width, bitmap.Height, scale, boxes, outlines, curvedRegions, readyCrops, isRotated, angles, minScore, scriptMode);
+                result = RecognizeSinglePack(forcedRecognizer, bitmap.Width, bitmap.Height, scale, boxes, outlines, curvedRegions, readyCrops, isRotated, angles, minScore, scriptMode);
             }
-
-            if (_eslavRecognizer != null)
+            else if (_eslavRecognizer != null)
             {
-                return RecognizeMultilingual(bitmap.Width, bitmap.Height, scale, boxes, outlines, curvedRegions, readyCrops, isRotated, angles, minScore);
+                result = RecognizeMultilingual(bitmap.Width, bitmap.Height, scale, boxes, outlines, curvedRegions, readyCrops, isRotated, angles, minScore);
+            }
+            else
+            {
+                result = RecognizeSinglePack(_cjkRecognizer!, bitmap.Width, bitmap.Height, scale, boxes, outlines, curvedRegions, readyCrops, isRotated, angles, minScore, OCRScriptMode.Cjk);
             }
 
-            return RecognizeSinglePack(_cjkRecognizer!, bitmap.Width, bitmap.Height, scale, boxes, outlines, curvedRegions, readyCrops, isRotated, angles, minScore, OCRScriptMode.Cjk);
+            if (scriptMode is OCRScriptMode.Auto or OCRScriptMode.Cjk && result.Regions.Count > 0)
+            {
+                List<OCRTextRegion> refined = [.. result.Regions];
+                TryRecoverVerticalCjkClusters(opaque, refined, minScore);
+                FilterVerticalCjkFuriganaRegions(refined);
+                TightenVerticalColumnBoxes(opaque, refined);
+                return new OCRResult(refined);
+            }
+
+            return result;
         }
         finally
         {

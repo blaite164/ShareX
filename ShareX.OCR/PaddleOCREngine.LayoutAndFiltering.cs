@@ -705,4 +705,918 @@ public sealed partial class PaddleOCREngine
 
     private static SKPoint LerpPoint(SKPoint a, SKPoint b, float t) =>
         new(a.X + ((b.X - a.X) * t), a.Y + ((b.Y - a.Y) * t));
+
+    // Recovers vertical CJK (tategaki) speech bubbles where the horizontal-biased DB detector
+    // accidentally sliced tightly spaced columns horizontally (e.g. "持運少 / っべ佐 / てとの")
+    // or produced mixed horizontal + vertical overlapping boxes. Strictly gated so clean horizontal
+    // CJK menus/lists/paragraphs are never touched.
+    private void TryRecoverVerticalCjkClusters(SKBitmap sourceBitmap, List<OCRTextRegion> regions, float minScore)
+    {
+        if (regions.Count < 2 || sourceBitmap.Width < 24 || sourceBitmap.Height < 36 || _cjkModelFolder == null)
+        {
+            return;
+        }
+
+        List<int> candidateIndices = [];
+        List<float> charSizes = [];
+        for (int i = 0; i < regions.Count; i++)
+        {
+            OCRTextRegion r = regions[i];
+            if (r.IsCurved || !TextPostProcessor.HasCjk(r.Text))
+            {
+                continue;
+            }
+
+            SKRect b = r.Bounds;
+            int cjkCount = r.Text.Count(TextPostProcessor.IsCjk);
+            // Skip long horizontal CJK sentences (e.g. book paragraphs).
+            if (b.Width >= b.Height * 2.5f && cjkCount >= 7)
+            {
+                continue;
+            }
+
+            candidateIndices.Add(i);
+            charSizes.Add(Math.Min(b.Width, b.Height));
+        }
+
+        if (candidateIndices.Count < 2)
+        {
+            return;
+        }
+
+        charSizes.Sort();
+        float medianCharDim = Math.Max(8f, charSizes[charSizes.Count / 2]);
+        float clusterGap = Math.Max(22f, medianCharDim * 1.45f);
+
+        // Build spatial clusters via union-find.
+        int n = candidateIndices.Count;
+        int[] parent = new int[n];
+        for (int i = 0; i < n; i++) parent[i] = i;
+        int Find(int x)
+        {
+            while (parent[x] != x)
+            {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            return x;
+        }
+
+        for (int i = 0; i < n; i++)
+        {
+            SKRect bi = regions[candidateIndices[i]].Bounds;
+            for (int j = i + 1; j < n; j++)
+            {
+                SKRect bj = regions[candidateIndices[j]].Bounds;
+                float dx = Math.Max(0f, Math.Max(bi.Left - bj.Right, bj.Left - bi.Right));
+                float dy = Math.Max(0f, Math.Max(bi.Top - bj.Bottom, bj.Top - bi.Bottom));
+                if (dx <= clusterGap && dy <= clusterGap)
+                {
+                    int ri = Find(i);
+                    int rj = Find(j);
+                    if (ri != rj)
+                    {
+                        parent[ri] = rj;
+                    }
+                }
+            }
+        }
+
+        Dictionary<int, List<int>> clusters = [];
+        for (int i = 0; i < n; i++)
+        {
+            int root = Find(i);
+            if (!clusters.TryGetValue(root, out List<int>? list))
+            {
+                list = [];
+                clusters[root] = list;
+            }
+            list.Add(candidateIndices[i]);
+        }
+
+        TextRecognizer? cjkRecognizer = null;
+        HashSet<int> toRemove = [];
+        List<OCRTextRegion> toAdd = [];
+
+        foreach (List<int> cluster in clusters.Values)
+        {
+            if (cluster.Count < 2)
+            {
+                continue;
+            }
+
+            // Compute initial union bounds and absorb any touching short pure-garbage fragments
+            // (e.g. a lone "↑", "<", "3", "I\"" that is really a misread CJK glyph inside the bubble)
+            // before evaluating recovery triggers so those glyphs stay inside the vertical slice.
+            SKRect union = regions[cluster[0]].Bounds;
+            for (int i = 1; i < cluster.Count; i++)
+            {
+                union.Union(regions[cluster[i]].Bounds);
+            }
+
+            int pad = Math.Clamp((int)MathF.Round(medianCharDim * 0.35f), 4, 14);
+            int ux0 = Math.Clamp((int)MathF.Floor(union.Left) - pad, 0, sourceBitmap.Width - 1);
+            int uy0 = Math.Clamp((int)MathF.Floor(union.Top) - pad, 0, sourceBitmap.Height - 1);
+            int ux1 = Math.Clamp((int)MathF.Ceiling(union.Right) + pad, ux0 + 1, sourceBitmap.Width);
+            int uy1 = Math.Clamp((int)MathF.Ceiling(union.Bottom) + pad, uy0 + 1, sourceBitmap.Height);
+
+            bool expandedUnion = false;
+            for (int rIdx = 0; rIdx < regions.Count; rIdx++)
+            {
+                if (cluster.Contains(rIdx))
+                {
+                    continue;
+                }
+
+                OCRTextRegion other = regions[rIdx];
+                if (other.IsCurved)
+                {
+                    continue;
+                }
+
+                string otherTrim = other.Text.Trim();
+                if (otherTrim.Length is 0 or > 4 || HasConsecutiveAsciiLetters(otherTrim, 2))
+                {
+                    continue;
+                }
+
+                SKRect ob = other.Bounds;
+                float dx = Math.Max(0f, Math.Max(ux0 - ob.Right, ob.Left - ux1));
+                float dy = Math.Max(0f, Math.Max(uy0 - ob.Bottom, ob.Top - uy1));
+                bool touchesCluster = dx <= 2f && dy <= 4f && ob.Right >= ux0 && ob.Left <= ux1;
+                if (touchesCluster && CountCjkBlockGarbageChars(otherTrim) > 0)
+                {
+                    cluster.Add(rIdx);
+                    union.Union(ob);
+                    expandedUnion = true;
+                }
+            }
+
+            if (expandedUnion)
+            {
+                ux0 = Math.Clamp((int)MathF.Floor(union.Left) - pad, 0, sourceBitmap.Width - 1);
+                uy0 = Math.Clamp((int)MathF.Floor(union.Top) - pad, 0, sourceBitmap.Height - 1);
+                ux1 = Math.Clamp((int)MathF.Ceiling(union.Right) + pad, ux0 + 1, sourceBitmap.Width);
+                uy1 = Math.Clamp((int)MathF.Ceiling(union.Bottom) + pad, uy0 + 1, sourceBitmap.Height);
+            }
+
+            if (!ShouldAttemptVerticalCjkRecovery(regions, cluster, out int horCjkCount, out int horGarbageCount, out int horBadJaStarts, out float horMeanScore, out bool hasMixedOrient))
+            {
+                continue;
+            }
+
+            int uw = ux1 - ux0;
+            int uh = uy1 - uy0;
+            if (uw < 20 || uh < 36)
+            {
+                continue;
+            }
+
+            // Guard against absorbing unrelated horizontal/vertical text outside the cluster.
+            // Use the core (unpadded) union when finding slices for dark-bg/tight borders.
+            List<(int X0, int X1, int Y0, int Y1)> slices = FindVerticalCjkColumnSlices(sourceBitmap, ux0, uy0, ux1, uy1);
+            if (slices.Count is < 2 or > 8)
+            {
+                continue;
+            }
+
+            // Guard against tiny stray non-CJK artifacts (e.g. a lone "↑" or "3") right next to the cluster.
+            float minColW = slices.Min(static s => s.X1 - s.X0);
+            float maxColW = slices.Max(static s => s.X1 - s.X0);
+            if (minColW < 8f || maxColW > minColW * 1.95f || slices.Any(s => (s.Y1 - s.Y0) < (s.X1 - s.X0) * 1.8f))
+            {
+                continue;
+            }
+
+            cjkRecognizer ??= GetOptionalRecognizer(_cjkModelFolder, ref _cjkRecognizer);
+            if (cjkRecognizer == null)
+            {
+                break;
+            }
+
+            // Order columns right-to-left (standard tategaki reading order).
+            slices.Sort(static (a, b) => b.X0.CompareTo(a.X0));
+
+            using SKImage srcImage = SKImage.FromBitmap(sourceBitmap);
+            List<SKBitmap> colCrops = new(slices.Count);
+            List<SKPoint[]> colBoxes = new(slices.Count);
+            try
+            {
+                for (int sIdx = 0; sIdx < slices.Count; sIdx++)
+                {
+                    var (sx0, sx1, sy0, sy1) = slices[sIdx];
+                    int leftLimit = 0;
+                    int rightLimit = sourceBitmap.Width;
+                    if (sIdx + 1 < slices.Count)
+                    {
+                        leftLimit = (slices[sIdx + 1].X1 + sx0) / 2;
+                    }
+                    if (sIdx > 0)
+                    {
+                        rightLimit = (sx1 + slices[sIdx - 1].X0) / 2;
+                    }
+
+                    int cropPadX = Math.Clamp((int)MathF.Round((sx1 - sx0) * 0.12f), 2, 5);
+                    int cropPadY = Math.Clamp((int)MathF.Round((sx1 - sx0) * 0.14f), 2, 6);
+                    int cx0 = Math.Max(leftLimit, sx0 - cropPadX);
+                    int cx1 = Math.Min(rightLimit, sx1 + cropPadX);
+                    int cy0 = Math.Max(0, sy0 - cropPadY);
+                    int cy1 = Math.Min(sourceBitmap.Height, sy1 + cropPadY);
+                    if (cx1 - cx0 < 8 || cy1 - cy0 < 16)
+                    {
+                        continue;
+                    }
+
+                    SKPoint[] cropBox =
+                    [
+                        new SKPoint(cx0, cy0),
+                        new SKPoint(cx1, cy0),
+                        new SKPoint(cx1, cy1),
+                        new SKPoint(cx0, cy1)
+                    ];
+                    colCrops.Add(TextRecognizer.CropBox(srcImage, cropBox, out _, out _));
+
+                    // Tight display box wraps actual glyph ink with a small clean margin.
+                    int tightPad = Math.Clamp((int)MathF.Round((sx1 - sx0) * 0.06f), 1, 3);
+                    int bx0 = Math.Max(leftLimit, sx0 - tightPad);
+                    int bx1 = Math.Min(rightLimit, sx1 + tightPad);
+                    int by0 = Math.Max(0, sy0 - tightPad);
+                    int by1 = Math.Min(sourceBitmap.Height, sy1 + tightPad);
+                    colBoxes.Add(
+                    [
+                        new SKPoint(bx0, by0),
+                        new SKPoint(bx1, by0),
+                        new SKPoint(bx1, by1),
+                        new SKPoint(bx0, by1)
+                    ]);
+                }
+
+                if (colCrops.Count < 2)
+                {
+                    continue;
+                }
+
+                RecognizedLine[] verDetails = cjkRecognizer.RecognizeCrops([.. colCrops]);
+                int verCjkCount = 0;
+                int verGarbageCount = 0;
+                int verBadJaStarts = 0;
+                float verScoreSum = 0f;
+                float verMinScore = float.MaxValue;
+                bool allValid = true;
+                int totalChars = 0;
+
+                for (int k = 0; k < verDetails.Length; k++)
+                {
+                    string txt = TextPostProcessor.NormalizeEllipsisArtifacts(verDetails[k].Text).Trim();
+                    float sc = verDetails[k].Score;
+                    if (txt.Length == 0 || sc < Math.Max(minScore, 0.70f))
+                    {
+                        allValid = false;
+                        break;
+                    }
+
+                    verCjkCount += txt.Count(TextPostProcessor.IsCjk);
+                    verGarbageCount += CountCjkBlockGarbageChars(txt);
+                    if (StartsWithJapaneseContinuation(txt))
+                    {
+                        verBadJaStarts++;
+                    }
+                    totalChars += txt.Length;
+                    verScoreSum += sc;
+                    if (sc < verMinScore) verMinScore = sc;
+                }
+
+                if (!allValid)
+                {
+                    continue;
+                }
+
+                float verMeanScore = verScoreSum / verDetails.Length;
+                float avgCharsPerCol = totalChars / (float)verDetails.Length;
+                // Reject if vertical slicing invented impossible Japanese line starts, lost real text,
+                // or failed to produce coherent multi-char columns.
+                if (verMeanScore < 0.85f || verMinScore < 0.70f || avgCharsPerCol < 2.5f || verBadJaStarts > horBadJaStarts)
+                {
+                    continue;
+                }
+
+                bool preservedText = verCjkCount >= horCjkCount ||
+                    (horGarbageCount > 0 && verCjkCount >= horCjkCount - 1 && verGarbageCount < horGarbageCount);
+                if (!preservedText)
+                {
+                    continue;
+                }
+
+                bool clearImprovement =
+                    verDetails.Length < cluster.Count ||
+                    hasMixedOrient ||
+                    verGarbageCount < horGarbageCount ||
+                    verBadJaStarts < horBadJaStarts ||
+                    verMeanScore > horMeanScore + 0.02f;
+                if (!clearImprovement)
+                {
+                    continue;
+                }
+
+                foreach (int idx in cluster)
+                {
+                    toRemove.Add(idx);
+                }
+
+                for (int k = 0; k < verDetails.Length; k++)
+                {
+                    string txt = TextPostProcessor.NormalizeEllipsisArtifacts(verDetails[k].Text).Trim();
+                    toAdd.Add(new OCRTextRegion(colBoxes[k], txt, verDetails[k].Score)
+                    {
+                        ReadingAngleDegrees = 90f
+                    });
+                }
+            }
+            finally
+            {
+                foreach (SKBitmap cb in colCrops)
+                {
+                    cb.Dispose();
+                }
+            }
+        }
+
+        if (toRemove.Count == 0)
+        {
+            return;
+        }
+
+        for (int i = regions.Count - 1; i >= 0; i--)
+        {
+            if (toRemove.Contains(i))
+            {
+                regions.RemoveAt(i);
+            }
+        }
+        regions.AddRange(toAdd);
+    }
+
+    private static bool ShouldAttemptVerticalCjkRecovery(
+        IReadOnlyList<OCRTextRegion> regions,
+        List<int> cluster,
+        out int horCjkCount,
+        out int horGarbageCount,
+        out int horBadJaStarts,
+        out float horMeanScore,
+        out bool hasMixedOrient)
+    {
+        horCjkCount = 0;
+        horGarbageCount = 0;
+        horBadJaStarts = 0;
+        hasMixedOrient = false;
+
+        int totalNonSpace = 0;
+        int horCount = 0;
+        int vertCount = 0;
+        int singleCharCount = 0;
+        int lowScoreCount = 0;
+        int sameRowSplitCount = 0;
+        float scoreSum = 0f;
+        List<SKRect> horRects = [];
+        List<SKRect> vertRects = [];
+        List<float> rowHeights = [];
+        List<float> horLefts = [];
+
+        foreach (int idx in cluster)
+        {
+            OCRTextRegion r = regions[idx];
+            string txt = r.Text.Trim();
+            SKRect b = r.Bounds;
+            scoreSum += r.Score;
+
+            if (r.Score < 0.85f)
+            {
+                lowScoreCount++;
+            }
+
+            // Clean multi-letter Latin word inside a cluster indicates a horizontal UI/mixed block (e.g. "保存 / OK / 終了").
+            if (HasConsecutiveAsciiLetters(txt, 2))
+            {
+                horMeanScore = 0f;
+                return false;
+            }
+
+            foreach (char ch in txt)
+            {
+                if (!char.IsWhiteSpace(ch))
+                {
+                    totalNonSpace++;
+                    if (TextPostProcessor.IsCjk(ch))
+                    {
+                        horCjkCount++;
+                    }
+                }
+            }
+
+            horGarbageCount += CountCjkBlockGarbageChars(txt);
+            if (txt.Length <= 1)
+            {
+                singleCharCount++;
+            }
+
+            bool isVert = b.Height >= b.Width * 1.35f;
+            bool isHoriz = b.Width >= b.Height * 1.15f;
+            if (isVert)
+            {
+                vertCount++;
+                vertRects.Add(b);
+            }
+            else if (isHoriz)
+            {
+                horCount++;
+                horRects.Add(b);
+                rowHeights.Add(b.Height);
+                horLefts.Add(b.Left);
+                if (StartsWithJapaneseContinuation(txt))
+                {
+                    horBadJaStarts++;
+                }
+            }
+            else if (StartsWithJapaneseContinuation(txt))
+            {
+                horBadJaStarts++;
+            }
+        }
+
+        horMeanScore = scoreSum / cluster.Count;
+        if (totalNonSpace == 0 || (horCjkCount / (float)totalNonSpace) < 0.65f)
+        {
+            return false;
+        }
+
+        // Clean pure vertical cluster already detected properly — nothing to recover.
+        if (horCount == 0 && singleCharCount == 0 && horGarbageCount == 0 && lowScoreCount == 0)
+        {
+            return false;
+        }
+
+        // T1: Mixed horizontal + vertical CJK boxes in the same tight cluster (e.g. "持運少" above vertical cols).
+        if (horCount >= 1 && vertCount >= 1)
+        {
+            hasMixedOrient = true;
+            return true;
+        }
+
+        // T2: Horizontal fragmentation / low confidence / garbage characters / mid-row splits.
+        for (int i = 0; i < cluster.Count; i++)
+        {
+            SKRect a = regions[cluster[i]].Bounds;
+            for (int j = i + 1; j < cluster.Count; j++)
+            {
+                SKRect b = regions[cluster[j]].Bounds;
+                float ovY = Math.Min(a.Bottom, b.Bottom) - Math.Max(a.Top, b.Top);
+                float minH = Math.Max(1f, Math.Min(a.Height, b.Height));
+                if (ovY >= minH * 0.50f)
+                {
+                    sameRowSplitCount++;
+                }
+            }
+        }
+
+        if (lowScoreCount > 0 || horGarbageCount > 0 || sameRowSplitCount >= 1)
+        {
+            return true;
+        }
+
+        // T3: Impossible Japanese word-start continuation on a horizontal row (e.g. "っべ佐").
+        if (horBadJaStarts > 0)
+        {
+            return true;
+        }
+
+        // T4: Many unaligned/fragmented horizontal boxes or large missing-row gap inside cluster.
+        if (cluster.Count >= 5 && rowHeights.Count >= 3)
+        {
+            rowHeights.Sort();
+            float medRowH = Math.Max(8f, rowHeights[rowHeights.Count / 2]);
+            float leftSpread = horLefts.Max() - horLefts.Min();
+            bool hasUnalignedWidthsOrSingle = singleCharCount >= 1 || leftSpread > medRowH * 0.85f;
+
+            List<SKRect> byTop = [.. horRects.OrderBy(static r => r.Top)];
+            bool hasLargeMissingRowGap = false;
+            for (int i = 1; i < byTop.Count; i++)
+            {
+                if (byTop[i].Top - byTop[i - 1].Bottom > medRowH * 1.4f)
+                {
+                    hasLargeMissingRowGap = true;
+                    break;
+                }
+            }
+
+            if (hasUnalignedWidthsOrSingle || hasLargeMissingRowGap)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool StartsWithJapaneseContinuation(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return false;
+        }
+
+        char ch = text[0];
+        return ch is 'っ' or 'ッ' or 'ー' or '―' or 'ぁ' or 'ぃ' or 'ぅ' or 'ぇ' or 'ぉ'
+            or 'ゃ' or 'ゅ' or 'ょ' or 'ァ' or 'ィ' or 'ゥ' or 'ェ' or 'ォ'
+            or 'ャ' or 'ュ' or 'ョ' or '、' or '。' or '」' or '』' or '）'
+            or '］' or '】' or '〉' or '》';
+    }
+
+    private static bool HasConsecutiveAsciiLetters(string text, int minRun)
+    {
+        int run = 0;
+        foreach (char ch in text)
+        {
+            if (ch is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z'))
+            {
+                run++;
+                if (run >= minRun)
+                {
+                    return true;
+                }
+            }
+            else
+            {
+                run = 0;
+            }
+        }
+        return false;
+    }
+
+    private static int CountCjkBlockGarbageChars(string text)
+    {
+        int count = 0;
+        foreach (char ch in text)
+        {
+            if (ch is '<' or '>' or '"' or '|' or '\\' or '^' or '~' or '`' or '↑' or '↓' or '←' or '→')
+            {
+                count++;
+            }
+            else if (ch is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or (>= '0' and <= '9'))
+            {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static int EstimateRegionBackgroundLuminance(SKBitmap bitmap, int x0, int y0, int x1, int y1)
+    {
+        int w = x1 - x0;
+        int h = y1 - y0;
+        if (w <= 0 || h <= 0)
+        {
+            return 255;
+        }
+
+        List<int> lums = [];
+        int stepX = Math.Max(1, w / 24);
+        int stepY = Math.Max(1, h / 24);
+        for (int x = x0; x < x1; x += stepX)
+        {
+            SKColor t = bitmap.GetPixel(x, y0);
+            SKColor b = bitmap.GetPixel(x, y1 - 1);
+            lums.Add((t.Red + t.Green + t.Blue) / 3);
+            lums.Add((b.Red + b.Green + b.Blue) / 3);
+        }
+        for (int y = y0; y < y1; y += stepY)
+        {
+            SKColor l = bitmap.GetPixel(x0, y);
+            SKColor r = bitmap.GetPixel(x1 - 1, y);
+            lums.Add((l.Red + l.Green + l.Blue) / 3);
+            lums.Add((r.Red + r.Green + r.Blue) / 3);
+        }
+        lums.Sort();
+        return lums[lums.Count / 2];
+    }
+
+    private static List<(int X0, int X1, int Y0, int Y1)> FindVerticalCjkColumnSlices(SKBitmap bitmap, int x0, int y0, int x1, int y1)
+    {
+        int w = x1 - x0;
+        int h = y1 - y0;
+        int bgLum = EstimateRegionBackgroundLuminance(bitmap, x0, y0, x1, y1);
+
+        int[] colInk = new int[w];
+        for (int x = 0; x < w; x++)
+        {
+            int cnt = 0;
+            for (int y = 0; y < h; y++)
+            {
+                SKColor p = bitmap.GetPixel(x0 + x, y0 + y);
+                int lum = (p.Red + p.Green + p.Blue) / 3;
+                if (Math.Abs(lum - bgLum) > 55)
+                {
+                    cnt++;
+                }
+            }
+            colInk[x] = cnt;
+        }
+
+        // Ignore 1px specks or thin horizontal border lines.
+        int inkThresh = Math.Max(2, (int)(h * 0.015f));
+        List<(int X0, int X1)> xRanges = [];
+        int start = -1;
+        for (int x = 0; x < w; x++)
+        {
+            if (colInk[x] > inkThresh)
+            {
+                if (start < 0) start = x;
+            }
+            else if (start >= 0)
+            {
+                if (x - start >= 6)
+                {
+                    xRanges.Add((x0 + start, x0 + x));
+                }
+                start = -1;
+            }
+        }
+        if (start >= 0 && w - start >= 6)
+        {
+            xRanges.Add((x0 + start, x0 + w));
+        }
+
+        // Fallback for extremely tight columns whose anti-aliased edges barely dip to 0-ink:
+        // if xRanges has only 1 wide range, allow slight valley tolerance up to 8% of peak ink.
+        if (xRanges.Count == 1 && (xRanges[0].X1 - xRanges[0].X0) > h * 0.30f)
+        {
+            int peakInk = colInk.Max();
+            int softThresh = Math.Max(inkThresh + 1, (int)(peakInk * 0.08f));
+            List<(int X0, int X1)> softRanges = [];
+            int s = -1;
+            for (int x = 0; x < w; x++)
+            {
+                if (colInk[x] > softThresh)
+                {
+                    if (s < 0) s = x;
+                }
+                else if (s >= 0)
+                {
+                    if (x - s >= 6) softRanges.Add((x0 + s, x0 + x));
+                    s = -1;
+                }
+            }
+            if (s >= 0 && w - s >= 6) softRanges.Add((x0 + s, x0 + w));
+            if (softRanges.Count >= 2)
+            {
+                xRanges = softRanges;
+            }
+        }
+
+        List<(int X0, int X1, int Y0, int Y1)> result = new(xRanges.Count);
+        foreach (var (sx0, sx1) in xRanges)
+        {
+            int colW = sx1 - sx0;
+            int rowInkThresh = Math.Max(1, (int)(colW * 0.03f));
+            int minY = -1;
+            int maxY = -1;
+            for (int y = y0; y < y1; y++)
+            {
+                int rowCnt = 0;
+                for (int x = sx0; x < sx1; x++)
+                {
+                    SKColor p = bitmap.GetPixel(x, y);
+                    int lum = (p.Red + p.Green + p.Blue) / 3;
+                    if (Math.Abs(lum - bgLum) > 55)
+                    {
+                        rowCnt++;
+                    }
+                }
+                if (rowCnt >= rowInkThresh)
+                {
+                    if (minY < 0) minY = y;
+                    maxY = y;
+                }
+            }
+
+            if (minY >= 0 && maxY > minY + 12)
+            {
+                result.Add((sx0, sx1, minY, maxY + 1));
+            }
+        }
+
+        return result;
+    }
+
+    // Tightens horizontal DB Unclip bloat on straight vertical columns so blue selection boxes
+    // and translation overlays wrap actual glyph ink instead of overlapping neighboring columns.
+    private static void TightenVerticalColumnBoxes(SKBitmap sourceBitmap, List<OCRTextRegion> regions)
+    {
+        if (regions.Count == 0 || sourceBitmap.Width < 16 || sourceBitmap.Height < 16)
+        {
+            return;
+        }
+
+        List<int> verticalIndices = [];
+        for (int i = 0; i < regions.Count; i++)
+        {
+            OCRTextRegion r = regions[i];
+            if (r.IsCurved || r.Points.Length != 4)
+            {
+                continue;
+            }
+
+            SKRect b = r.Bounds;
+            if (b.Height < b.Width * 1.6f || b.Width < 12f)
+            {
+                continue;
+            }
+
+            if (r.ReadingAngleDegrees is float ang && MathF.Abs(MathF.Abs(ang) - 90f) > 7f)
+            {
+                continue;
+            }
+
+            verticalIndices.Add(i);
+        }
+
+        if (verticalIndices.Count == 0)
+        {
+            return;
+        }
+
+        Dictionary<int, (int Left, int Right)> tightenedX = [];
+        foreach (int idx in verticalIndices)
+        {
+            SKRect b = regions[idx].Bounds;
+            int x0 = Math.Clamp((int)MathF.Floor(b.Left), 0, sourceBitmap.Width - 1);
+            int y0 = Math.Clamp((int)MathF.Floor(b.Top), 0, sourceBitmap.Height - 1);
+            int x1 = Math.Clamp((int)MathF.Ceiling(b.Right), x0 + 1, sourceBitmap.Width);
+            int y1 = Math.Clamp((int)MathF.Ceiling(b.Bottom), y0 + 1, sourceBitmap.Height);
+            int w = x1 - x0;
+            int h = y1 - y0;
+            if (w < 12 || h < 20)
+            {
+                continue;
+            }
+
+            int bgLum = EstimateRegionBackgroundLuminance(sourceBitmap, x0, y0, x1, y1);
+            int[] colInk = new int[w];
+            int peak = 0;
+            for (int x = 0; x < w; x++)
+            {
+                int cnt = 0;
+                for (int y = 0; y < h; y++)
+                {
+                    SKColor p = sourceBitmap.GetPixel(x0 + x, y0 + y);
+                    int lum = (p.Red + p.Green + p.Blue) / 3;
+                    if (Math.Abs(lum - bgLum) > 55)
+                    {
+                        cnt++;
+                    }
+                }
+                colInk[x] = cnt;
+                if (cnt > peak) peak = cnt;
+            }
+
+            if (peak < 4)
+            {
+                continue;
+            }
+
+        // Pick the contiguous ink band containing the center peak (so overlapping edge strokes
+        // from an adjacent column are dropped cleanly at the white valley).
+        // Note: use a gentle margin so small tilt never leaves the box clipped.
+        int inkThresh = Math.Max(2, (int)(h * 0.015f));
+            int center = w / 2;
+            int peakX = center;
+            int bestCenterScore = -1;
+            int searchLo = w / 4;
+            int searchHi = w - (w / 4);
+            for (int x = searchLo; x < searchHi; x++)
+            {
+                if (colInk[x] > bestCenterScore)
+                {
+                    bestCenterScore = colInk[x];
+                    peakX = x;
+                }
+            }
+
+            int lx = peakX;
+            while (lx > 0 && colInk[lx - 1] > inkThresh) lx--;
+            int rx = peakX;
+            while (rx + 1 < w && colInk[rx + 1] > inkThresh) rx++;
+
+            // Only tighten when we clearly found a centered main glyph core (not a clipped partial stroke).
+            if (rx - lx + 1 >= Math.Max(6, (int)(w * 0.35f)) && rx - lx + 1 < w - 4)
+            {
+                int pad = Math.Clamp((int)MathF.Round((rx - lx + 1) * 0.06f), 2, 4);
+                tightenedX[idx] = (Math.Max(0, x0 + lx - pad), Math.Min(sourceBitmap.Width, x0 + rx + 1 + pad));
+            }
+        }
+
+        // Apply tightened X bounds while keeping original Y bounds.
+        // Construct a fresh OCRTextRegion (not `with { Points = ... }`) so Bounds is recomputed from Points.
+        foreach (var (idx, (newLeft, newRight)) in tightenedX)
+        {
+            OCRTextRegion r = regions[idx];
+            SKRect b = r.Bounds;
+            SKPoint[] tightQuad =
+            [
+                new SKPoint(newLeft, b.Top),
+                new SKPoint(newRight, b.Top),
+                new SKPoint(newRight, b.Bottom),
+                new SKPoint(newLeft, b.Bottom)
+            ];
+            regions[idx] = new OCRTextRegion(tightQuad, r.Text, r.Score, r.IsCurved)
+            {
+                ReadingAngleDegrees = r.ReadingAngleDegrees
+            };
+        }
+
+        // Resolve any remaining horizontal overlap between neighboring vertical columns at the lowest-ink X valley.
+        for (int aPos = 0; aPos < verticalIndices.Count; aPos++)
+        {
+            int ia = verticalIndices[aPos];
+            for (int bPos = aPos + 1; bPos < verticalIndices.Count; bPos++)
+            {
+                int ib = verticalIndices[bPos];
+                SKRect ra = regions[ia].Bounds;
+                SKRect rb = regions[ib].Bounds;
+                float ovY = Math.Min(ra.Bottom, rb.Bottom) - Math.Max(ra.Top, rb.Top);
+                float minH = Math.Max(1f, Math.Min(ra.Height, rb.Height));
+                if (ovY < minH * 0.30f)
+                {
+                    continue;
+                }
+
+                bool aIsLeft = ra.MidX <= rb.MidX;
+                int leftIdx = aIsLeft ? ia : ib;
+                int rightIdx = aIsLeft ? ib : ia;
+                SKRect leftR = aIsLeft ? ra : rb;
+                SKRect rightR = aIsLeft ? rb : ra;
+                if (leftR.Right <= rightR.Left)
+                {
+                    continue;
+                }
+
+                int ovX0 = Math.Clamp((int)MathF.Floor(rightR.Left), 0, sourceBitmap.Width - 1);
+                int ovX1 = Math.Clamp((int)MathF.Ceiling(leftR.Right), ovX0 + 1, sourceBitmap.Width);
+                int ovY0 = Math.Clamp((int)MathF.Floor(Math.Max(leftR.Top, rightR.Top)), 0, sourceBitmap.Height - 1);
+                int ovY1 = Math.Clamp((int)MathF.Ceiling(Math.Min(leftR.Bottom, rightR.Bottom)), ovY0 + 1, sourceBitmap.Height);
+                int bgLum = EstimateRegionBackgroundLuminance(sourceBitmap, ovX0, ovY0, ovX1, ovY1);
+
+                int bestX = (ovX0 + ovX1) / 2;
+                int minInk = int.MaxValue;
+                for (int x = ovX0; x < ovX1; x++)
+                {
+                    int cnt = 0;
+                    for (int y = ovY0; y < ovY1; y++)
+                    {
+                        SKColor p = sourceBitmap.GetPixel(x, y);
+                        if (Math.Abs(((p.Red + p.Green + p.Blue) / 3) - bgLum) > 55)
+                        {
+                            cnt++;
+                        }
+                    }
+                    if (cnt < minInk)
+                    {
+                        minInk = cnt;
+                        bestX = x;
+                    }
+                }
+
+                if (bestX > leftR.Left + 6 && bestX < rightR.Right - 6)
+                {
+                    OCRTextRegion lr = regions[leftIdx];
+                    regions[leftIdx] = new OCRTextRegion(
+                        [
+                            new SKPoint(leftR.Left, leftR.Top),
+                            new SKPoint(bestX, leftR.Top),
+                            new SKPoint(bestX, leftR.Bottom),
+                            new SKPoint(leftR.Left, leftR.Bottom)
+                        ],
+                        lr.Text,
+                        lr.Score,
+                        lr.IsCurved)
+                    {
+                        ReadingAngleDegrees = lr.ReadingAngleDegrees
+                    };
+                    OCRTextRegion rr = regions[rightIdx];
+                    regions[rightIdx] = new OCRTextRegion(
+                        [
+                            new SKPoint(bestX + 1, rightR.Top),
+                            new SKPoint(rightR.Right, rightR.Top),
+                            new SKPoint(rightR.Right, rightR.Bottom),
+                            new SKPoint(bestX + 1, rightR.Bottom)
+                        ],
+                        rr.Text,
+                        rr.Score,
+                        rr.IsCurved)
+                    {
+                        ReadingAngleDegrees = rr.ReadingAngleDegrees
+                    };
+                }
+            }
+        }
+    }
 }

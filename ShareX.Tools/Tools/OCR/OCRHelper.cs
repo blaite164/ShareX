@@ -145,16 +145,139 @@ public static class OCRHelper
         });
     }
 
-    public static Task<OCRResult> Recognize(Bitmap bitmap, OCROptions? options = null)
+    public static async Task<OCRResult> Recognize(Bitmap bitmap, OCROptions? options = null)
     {
         if (options?.Engine == OCREngineType.WindowsOCR)
         {
-            return RecognizeWindowsOCRAsync(bitmap, options.WindowsLanguage);
+            return await RecognizeWindowsOCRAsync(bitmap, options.WindowsLanguage);
         }
 
         OCRScriptMode scriptMode = ResolvePaddleScriptMode(options?.PaddleLanguage);
-        return Task.Run(() => PaddleOCREngine.Shared.Recognize(bitmap, scriptMode: scriptMode));
+        OCRResult result = await Task.Run(() => PaddleOCREngine.Shared.Recognize(bitmap, scriptMode: scriptMode));
+
+        if (scriptMode is OCRScriptMode.Auto or OCRScriptMode.Cjk && IsWindowsOCRSupported)
+        {
+            OCRResult? assisted = await TryWindowsCjkAssistAsync(bitmap, result, options?.PaddleLanguage);
+            if (assisted != null)
+            {
+                return assisted;
+            }
+        }
+
+        return result;
     }
+
+    private static async Task<OCRResult?> TryWindowsCjkAssistAsync(Bitmap bitmap, OCRResult paddleResult, string? paddleLanguage)
+    {
+        if (paddleResult.Regions.Count < 2 || !HasSuspiciousCjkLayout(paddleResult, out bool hasKana))
+        {
+            return null;
+        }
+
+        string? preferredPrefix = paddleLanguage?.Trim().Split('-', '_')[0].ToLowerInvariant() switch
+        {
+            "ja" => "ja",
+            "zh" => "zh",
+            _ => hasKana ? "ja" : "zh"
+        };
+
+        OCRLanguageOption? winLang = AvailableWindowsLanguages.FirstOrDefault(
+            l => l.LanguageTag.StartsWith(preferredPrefix, StringComparison.OrdinalIgnoreCase));
+        if (winLang == null)
+        {
+            return null;
+        }
+
+        try
+        {
+            OCRResult winResult = await RecognizeWindowsOCRAsync(bitmap, winLang.LanguageTag);
+            if (winResult.Regions.Count < 2)
+            {
+                return null;
+            }
+
+            int paddleCjk = paddleResult.Regions.Sum(r => r.Text.Count(IsCjkChar));
+            int winCjk = winResult.Regions.Sum(r => r.Text.Count(IsCjkChar));
+            if (winCjk < paddleCjk)
+            {
+                return null;
+            }
+
+            bool winIsCleanVertical = winResult.Regions.All(r => r.Bounds.Height >= r.Bounds.Width * 1.4f);
+            bool winHasNoSuspicion = !HasSuspiciousCjkLayout(winResult, out _);
+            if (winIsCleanVertical && winHasNoSuspicion)
+            {
+                return winResult;
+            }
+        }
+        catch
+        {
+            // Keep PaddleOCR result if optional Windows OCR assist fails.
+        }
+
+        return null;
+    }
+
+    private static bool HasSuspiciousCjkLayout(OCRResult result, out bool hasKana)
+    {
+        hasKana = false;
+        int cjkCount = 0;
+        int totalNonSpace = 0;
+        int horCount = 0;
+        int vertCount = 0;
+        bool hasLowScore = false;
+        bool hasBadStart = false;
+
+        foreach (OCRTextRegion r in result.Regions)
+        {
+            string txt = r.Text.Trim();
+            if (r.Score < 0.80f)
+            {
+                hasLowScore = true;
+            }
+
+            foreach (char ch in txt)
+            {
+                if (!char.IsWhiteSpace(ch))
+                {
+                    totalNonSpace++;
+                    if (IsCjkChar(ch))
+                    {
+                        cjkCount++;
+                    }
+                    if (ch is (>= '\u3040' and <= '\u30FF'))
+                    {
+                        hasKana = true;
+                    }
+                }
+            }
+
+            if (r.Bounds.Width >= r.Bounds.Height * 1.15f)
+            {
+                horCount++;
+                if (txt.Length > 0 && txt[0] is 'っ' or 'ッ' or 'ー' or '―' or 'ゃ' or 'ゅ' or 'ょ' or 'ャ' or 'ュ' or 'ョ')
+                {
+                    hasBadStart = true;
+                }
+            }
+            else if (r.Bounds.Height >= r.Bounds.Width * 1.35f)
+            {
+                vertCount++;
+            }
+        }
+
+        if (totalNonSpace == 0 || cjkCount / (float)totalNonSpace < 0.65f)
+        {
+            return false;
+        }
+
+        bool hasMixedOrient = horCount >= 1 && vertCount >= 1 &&
+            result.Regions.Count(r => r.Bounds.Width >= r.Bounds.Height * 2.5f && r.Text.Length >= 7) == 0;
+        return hasMixedOrient || hasBadStart || (horCount >= 2 && hasLowScore);
+    }
+
+    private static bool IsCjkChar(char ch) =>
+        ch is (>= '\u3040' and <= '\u30FF') or (>= '\u3400' and <= '\u4DBF') or (>= '\u4E00' and <= '\u9FFF');
 
     public static async Task<string> OCR(Bitmap bitmap, bool singleLine = false, bool separateParagraphs = true)
     {
