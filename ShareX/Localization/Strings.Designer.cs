@@ -5782,5 +5782,8 @@ namespace ShareX.Localization {
         public static string TaskSettingsWindow_CompactImageEditorToolbar => ResourceManager.GetString("TaskSettingsWindow_CompactImageEditorToolbar", resourceCulture);
         public static string TaskSettingsWindow_FFmpegRecorderOnly => ResourceManager.GetString("TaskSettingsWindow_FFmpegRecorderOnly", resourceCulture);
         public static string TaskSettingsWindow_ClosePreviousOCRWindow => ResourceManager.GetString("TaskSettingsWindow_ClosePreviousOCRWindow", resourceCulture);
+        public static string TaskSettingsWindow_OCREngine => ResourceManager.GetString("TaskSettingsWindow_OCREngine", resourceCulture);
+        public static string TaskSettingsWindow_DefaultLanguage => ResourceManager.GetString("TaskSettingsWindow_DefaultLanguage", resourceCulture);
+        public static string TaskSettingsWindow_OCRLanguagesAreUnavailable => ResourceManager.GetString("TaskSettingsWindow_OCRLanguagesAreUnavailable", resourceCulture);
     }
 }

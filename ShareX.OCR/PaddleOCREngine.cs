@@ -29,6 +29,19 @@ using System.Text;
 
 namespace ShareX.OCR;
 
+public enum OCRScriptMode
+{
+    Auto,
+    Cjk,
+    EastSlavic,
+    Latin,
+    Arabic,
+    Korean,
+    Greek,
+    Devanagari,
+    Thai
+}
+
 // Offline multilingual OCR combining PaddleOCR detection with specialized recognition packs:
 // East Slavic + English (eslav), European Latin (latin), CJK/diacritics (PP-OCRv6),
 // and lazy-loaded packs for Arabic, Korean, Devanagari, Thai, and Greek.
@@ -225,7 +238,7 @@ public sealed partial class PaddleOCREngine : IDisposable
         }
     }
 
-    public OCRResult Recognize(SKBitmap bitmap, float minScore = DefaultMinScore)
+    public OCRResult Recognize(SKBitmap bitmap, float minScore = DefaultMinScore, OCRScriptMode scriptMode = OCRScriptMode.Auto)
     {
         ArgumentNullException.ThrowIfNull(bitmap);
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -300,12 +313,17 @@ public sealed partial class PaddleOCREngine : IDisposable
             }
 
             SKBitmap[] readyCrops = Array.ConvertAll(crops, static c => c!);
+            if (scriptMode != OCRScriptMode.Auto && ResolveRecognizerForMode(scriptMode) is { } forcedRecognizer)
+            {
+                return RecognizeSinglePack(forcedRecognizer, bitmap.Width, bitmap.Height, scale, boxes, outlines, curvedRegions, readyCrops, isRotated, angles, minScore, scriptMode);
+            }
+
             if (_eslavRecognizer != null)
             {
                 return RecognizeMultilingual(bitmap.Width, bitmap.Height, scale, boxes, outlines, curvedRegions, readyCrops, isRotated, angles, minScore);
             }
 
-            return RecognizeSinglePack(_cjkRecognizer!, bitmap.Width, bitmap.Height, scale, boxes, outlines, curvedRegions, readyCrops, isRotated, angles, minScore);
+            return RecognizeSinglePack(_cjkRecognizer!, bitmap.Width, bitmap.Height, scale, boxes, outlines, curvedRegions, readyCrops, isRotated, angles, minScore, OCRScriptMode.Cjk);
         }
         finally
         {
@@ -329,6 +347,19 @@ public sealed partial class PaddleOCREngine : IDisposable
         }
     }
 
+    private TextRecognizer? ResolveRecognizerForMode(OCRScriptMode scriptMode) => scriptMode switch
+    {
+        OCRScriptMode.Cjk => Volatile.Read(ref _cjkRecognizer) ?? GetOptionalRecognizer(_cjkModelFolder, ref _cjkRecognizer),
+        OCRScriptMode.EastSlavic => _eslavRecognizer,
+        OCRScriptMode.Latin => GetOptionalRecognizer(_latinModelFolder, ref _latinRecognizer),
+        OCRScriptMode.Arabic => GetOptionalRecognizer(_arabicModelFolder, ref _arabicRecognizer),
+        OCRScriptMode.Korean => GetOptionalRecognizer(_koreanModelFolder, ref _koreanRecognizer),
+        OCRScriptMode.Greek => GetOptionalRecognizer(_greekModelFolder, ref _greekRecognizer),
+        OCRScriptMode.Devanagari => GetOptionalRecognizer(_devanagariModelFolder, ref _devanagariRecognizer),
+        OCRScriptMode.Thai => GetOptionalRecognizer(_thaiModelFolder, ref _thaiRecognizer),
+        _ => null
+    };
+
     private OCRResult RecognizeSinglePack(
         TextRecognizer recognizer,
         int origWidth,
@@ -340,10 +371,14 @@ public sealed partial class PaddleOCREngine : IDisposable
         SKBitmap[] crops,
         bool[] isRotated,
         float[] angles,
-        float minScore)
+        float minScore,
+        OCRScriptMode scriptMode = OCRScriptMode.Auto)
     {
         RecognizedLine[] lines = recognizer.RecognizeCrops(crops);
         bool[] flippedForReading = TryFlippedRotated(recognizer, crops, isRotated, angles, lines);
+        bool pageHasUkrainian = scriptMode == OCRScriptMode.EastSlavic && lines.Any(l =>
+            TextPostProcessor.HasUniqueCyrillic(l.Text) &&
+            l.Text.IndexOfAny(['і', 'І', 'ї', 'Ї', 'є', 'Є', 'ґ', 'Ґ']) >= 0);
 
         List<OCRTextRegion> regions = [];
         for (int i = 0; i < boxes.Count; i++)
@@ -351,25 +386,51 @@ public sealed partial class PaddleOCREngine : IDisposable
             RecognizedLine line = lines[i];
             string text = line.Text;
 
-            List<TextReplacement> reps = TextPostProcessor.FindMergedParenReplacements(crops[i], text, line.Spans, line.ActiveSteps);
-            reps.AddRange(TextPostProcessor.FindZeroToOReplacements(crops[i], text, line.Spans, line.ActiveSteps));
-            foreach (TextReplacement rep in TextPostProcessor.FindHotkeyCaseReplacements(crops[i], text, line.Spans, line.ActiveSteps))
+            if (scriptMode == OCRScriptMode.Arabic)
             {
-                if (!OverlapsAny(rep, reps))
+                text = TextPostProcessor.ReverseVisualRtlToLogical(text);
+            }
+            else if (scriptMode == OCRScriptMode.Korean)
+            {
+                text = text.Normalize(NormalizationForm.FormC);
+            }
+            else if (scriptMode is OCRScriptMode.Auto or OCRScriptMode.EastSlavic or OCRScriptMode.Latin or OCRScriptMode.Cjk)
+            {
+                List<TextReplacement> reps = TextPostProcessor.FindMergedParenReplacements(crops[i], text, line.Spans, line.ActiveSteps);
+                reps.AddRange(TextPostProcessor.FindZeroToOReplacements(crops[i], text, line.Spans, line.ActiveSteps));
+                foreach (TextReplacement rep in TextPostProcessor.FindHotkeyCaseReplacements(crops[i], text, line.Spans, line.ActiveSteps))
                 {
-                    reps.Add(rep);
+                    if (!OverlapsAny(rep, reps))
+                    {
+                        reps.Add(rep);
+                    }
+                }
+                foreach (TextReplacement rep in TextPostProcessor.FindCyrillicIReplacements(crops[i], text, line.Spans, line.ActiveSteps))
+                {
+                    if (!OverlapsAny(rep, reps))
+                    {
+                        reps.Add(rep);
+                    }
+                }
+                if (scriptMode == OCRScriptMode.EastSlavic)
+                {
+                    foreach (TextReplacement rep in TextPostProcessor.FindCyrillicShReplacements(crops[i], text, line.Spans, line.ActiveSteps))
+                    {
+                        reps.RemoveAll(existing => existing.Start < rep.End && rep.Start < existing.End);
+                        reps.Add(rep);
+                    }
+                }
+                if (reps.Count > 0)
+                {
+                    text = TextPostProcessor.ApplyReplacements(text, reps);
                 }
             }
-            foreach (TextReplacement rep in TextPostProcessor.FindCyrillicIReplacements(crops[i], text, line.Spans, line.ActiveSteps))
+
+            if (scriptMode is OCRScriptMode.EastSlavic or OCRScriptMode.Latin)
             {
-                if (!OverlapsAny(rep, reps))
-                {
-                    reps.Add(rep);
-                }
-            }
-            if (reps.Count > 0)
-            {
-                text = TextPostProcessor.ApplyReplacements(text, reps);
+                text = TextPostProcessor.RepairMixedScriptHomoglyphs(text);
+                text = TextPostProcessor.RepairStrayInteriorCyrillicUppercase(text);
+                text = TextPostProcessor.RepairStandaloneCyrillicConnectors(text, pageHasUkrainian);
             }
 
             text = TextPostProcessor.NormalizeEllipsisArtifacts(text).Trim();
@@ -391,6 +452,7 @@ public sealed partial class PaddleOCREngine : IDisposable
             }
         }
 
+        FilterVerticalCjkFuriganaRegions(regions);
         return new OCRResult(regions);
     }
 
@@ -534,6 +596,12 @@ public sealed partial class PaddleOCREngine : IDisposable
                 {
                     mergedReps.Add(rep);
                 }
+            }
+
+            foreach (TextReplacement rep in TextPostProcessor.FindCyrillicShReplacements(crops[i], det.Text, det.Spans, det.ActiveSteps))
+            {
+                mergedReps.RemoveAll(existing => existing.Start < rep.End && rep.Start < existing.End);
+                mergedReps.Add(rep);
             }
 
             if (mergedReps.Count > 0)
@@ -762,6 +830,7 @@ public sealed partial class PaddleOCREngine : IDisposable
             if (bestPacks[i] is "eslav" or "latin" or "v6_latin")
             {
                 bestTexts[i] = TextPostProcessor.RepairMixedScriptHomoglyphs(bestTexts[i]);
+                bestTexts[i] = TextPostProcessor.RepairStrayInteriorCyrillicUppercase(bestTexts[i]);
                 bestTexts[i] = TextPostProcessor.RepairStandaloneCyrillicConnectors(bestTexts[i], pageHasUkrainian);
             }
             bestTexts[i] = TextPostProcessor.NormalizeEllipsisArtifacts(bestTexts[i]).Trim();

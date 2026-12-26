@@ -448,6 +448,156 @@ internal static partial class TextPostProcessor
         return reps;
     }
 
+    // Repairs Cyrillic 'Ш' misread as Latin 'W' (e.g. "WI" -> "ШІ") on Cyrillic lines by checking
+    // whether the glyph has a flat horizontal bottom bar connecting its stems (Ш) instead of a V-gap (W).
+    public static List<TextReplacement> FindCyrillicShReplacements(
+        SKBitmap crop,
+        string text,
+        (int Start, int End)[] spans,
+        float activeSteps)
+    {
+        if (string.IsNullOrEmpty(text) || spans.Length != text.Length || crop.Width < 8 || crop.Height < 8)
+        {
+            return [];
+        }
+
+        if (!text.Contains('W') || !HasUniqueCyrillic(text))
+        {
+            return [];
+        }
+
+        if (!TryReadGrayscaleWithContrast(crop, out float[] gray, out int width, out int height))
+        {
+            return [];
+        }
+
+        float pxPerT = width / Math.Max(1f, activeSteps);
+        int padLoc = Math.Max(20, height * 2);
+        List<TextReplacement> reps = [];
+
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (text[i] != 'W')
+            {
+                continue;
+            }
+
+            // Only inspect standalone short tokens (e.g. "WI", "W") or W touching Cyrillic.
+            int tokStart = i;
+            while (tokStart > 0 && !char.IsWhiteSpace(text[tokStart - 1])) tokStart--;
+            int tokEnd = i + 1;
+            while (tokEnd < text.Length && !char.IsWhiteSpace(text[tokEnd])) tokEnd++;
+            string tok = text[tokStart..tokEnd];
+            if (tok.Length > 3 && !HasCyrillic(tok))
+            {
+                continue;
+            }
+
+            (int ts, int te) = spans[i];
+            int cxInt = (int)MathF.Round(((ts + te) * 0.5f) * pxPerT);
+            int prevTe = i > 0 ? spans[i - 1].End : 0;
+            float nextTs = i + 1 < text.Length ? spans[i + 1].Start : activeSteps;
+            int winL = Math.Max(0, (int)MathF.Round((i > 0 ? (prevTe + ts) * 0.5f : MathF.Max(0f, ts - 2)) * pxPerT));
+            int winR = Math.Min(width, (int)MathF.Round((i + 1 < text.Length ? (te + nextTs) * 0.5f : MathF.Min(activeSteps, te + 2)) * pxPerT) + 1);
+            if (winR - winL < 5)
+            {
+                continue;
+            }
+
+            int lx0 = Math.Max(0, cxInt - padLoc);
+            int lx1 = Math.Min(width, cxInt + padLoc + 1);
+            int locW = lx1 - lx0;
+            if (!TryBinarizeLocalBand(gray, width, height, lx0, locW, cxInt - lx0, out bool[] locMask))
+            {
+                continue;
+            }
+
+            int relL = Math.Clamp(winL - lx0, 0, locW - 1);
+            int relR = Math.Clamp(winR - lx0, relL + 1, locW);
+            int relCx = Math.Clamp(cxInt - lx0, relL, relR - 1);
+            List<ComponentInfo> ccs = LabelComponents(locMask, locW, height, out int[] locLabels);
+            ComponentInfo? targetCc = null;
+            int bestDist = int.MaxValue;
+            foreach (ComponentInfo cc in ccs)
+            {
+                if (cc.Height < Math.Max(6, (int)(height * 0.30f)) || cc.Width < 5)
+                {
+                    continue;
+                }
+
+                if (cc.X1 < relL || cc.X0 >= relR)
+                {
+                    continue;
+                }
+
+                int ccMidX = (cc.X0 + cc.X1) / 2;
+                int dist = Math.Abs(ccMidX - relCx);
+                if (dist < bestDist)
+                {
+                    bestDist = dist;
+                    targetCc = cc;
+                }
+            }
+
+            if (targetCc is not { } glyph)
+            {
+                continue;
+            }
+
+            int minY = glyph.Y0, maxY = glyph.Y1, minX = glyph.X0, maxX = glyph.X1;
+            int glyphH = glyph.Height;
+            int glyphW = glyph.Width;
+            if (glyphH < 7 || glyphW < 6)
+            {
+                continue;
+            }
+
+            // Check the bottom 25% of the glyph component: Ш has a solid horizontal baseline bar connecting all 3 stems,
+            // while W has a gap between its two bottom V-vertices.
+            int botY0 = Math.Max(minY, maxY - Math.Max(1, (int)(glyphH * 0.25f)));
+            int midX0 = minX + (int)(glyphW * 0.12f);
+            int midX1 = maxX - (int)(glyphW * 0.12f);
+            if (midX1 <= midX0)
+            {
+                continue;
+            }
+
+            int coveredCols = 0;
+            int totalCols = midX1 - midX0 + 1;
+            for (int x = midX0; x <= midX1; x++)
+            {
+                bool hasInk = false;
+                for (int y = botY0; y <= maxY; y++)
+                {
+                    if (locLabels[(y * locW) + x] == glyph.Id)
+                    {
+                        hasInk = true;
+                        break;
+                    }
+                }
+                if (hasInk)
+                {
+                    coveredCols++;
+                }
+            }
+
+            if (coveredCols / (float)totalCols >= 0.72f)
+            {
+                if (i + 1 < text.Length && text[i + 1] is 'I' or 'l' or '\u0406' && tok.Length == 2)
+                {
+                    reps.Add(new TextReplacement(i, i + 2, "ШІ"));
+                    i++;
+                }
+                else
+                {
+                    reps.Add(new TextReplacement(i, i + 1, "Ш"));
+                }
+            }
+        }
+
+        return reps;
+    }
+
     // Repairs Cyrillic и/і (И/І) confusions by inspecting local contrast foreground components,
     // mid-height horizontal stroke counts, and floating dot geometry above the stem.
     public static List<TextReplacement> FindCyrillicIReplacements(

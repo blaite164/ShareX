@@ -424,6 +424,27 @@ internal static partial class TextPostProcessor
                 return MapLatToCyr(word);
             }
 
+            // Sans-serif uppercase Cyrillic 'І' is visually identical to Latin lowercase 'l' (e.g. "Шl" for "ШІ").
+            if (uniqueCyr > 0 && word.All(ch => IsCyrillic(ch) || LatToCyr.ContainsKey(ch) || ch == 'l'))
+            {
+                StringBuilder sb = new(word.Length);
+                for (int idx = 0; idx < word.Length; idx++)
+                {
+                    char ch = word[idx];
+                    if (ch == 'l')
+                    {
+                        bool upperContext = (idx > 0 && char.IsUpper(word[idx - 1])) ||
+                            (idx + 1 < word.Length && char.IsUpper(word[idx + 1]));
+                        sb.Append(upperContext ? '\u0406' : '\u0456');
+                    }
+                    else
+                    {
+                        sb.Append(LatToCyr.TryGetValue(ch, out char mapped) ? mapped : ch);
+                    }
+                }
+                return sb.ToString();
+            }
+
             if (uniqueCyr == 0 && uniqueLat == 0)
             {
                 if (nLat > nCyr && nLat >= 2 && allCyrLookalikes)
@@ -435,6 +456,47 @@ internal static partial class TextPostProcessor
                 {
                     return MapLatToCyr(word);
                 }
+            }
+
+            return word;
+        });
+    }
+
+    // Fixes a single stray uppercase Cyrillic letter strictly between lowercase Cyrillic letters
+    // (e.g. "текСта" -> "текста") where bicameral glyphs like с/С look nearly identical at small font sizes.
+    public static string RepairStrayInteriorCyrillicUppercase(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return text;
+        }
+
+        return HomoglyphSpanRegex().Replace(text, static match =>
+        {
+            string word = match.Value;
+            if (word.Length < 4 || !word.All(IsCyrillic))
+            {
+                return word;
+            }
+
+            int strayIdx = -1;
+            for (int i = 1; i < word.Length; i++)
+            {
+                if (char.IsUpper(word[i]))
+                {
+                    if (strayIdx >= 0 || i == word.Length - 1)
+                    {
+                        return word;
+                    }
+                    strayIdx = i;
+                }
+            }
+
+            if (strayIdx > 0 && char.IsLower(word[strayIdx - 1]) && char.IsLower(word[strayIdx + 1]))
+            {
+                char[] chars = word.ToCharArray();
+                chars[strayIdx] = char.ToLowerInvariant(chars[strayIdx]);
+                return new string(chars);
             }
 
             return word;

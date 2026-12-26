@@ -24,8 +24,17 @@
 #endregion License Information (GPL v3)
 
 using ShareX.HelpersLib;
+using ShareX.OCR;
 
 namespace ShareX.Tools;
+
+public enum OCREngineType
+{
+    PaddleOCR,
+    WindowsOCR
+}
+
+public sealed record OCRLanguageOption(string DisplayName, string LanguageTag);
 
 public enum OCRTranslationProvider
 {
@@ -48,6 +57,9 @@ public enum OCRAIProvider
 
 public sealed class OCROptions
 {
+    public OCREngineType Engine { get; set; } = OCREngineType.PaddleOCR;
+    public string PaddleLanguage { get; set; } = "auto";
+    public string WindowsLanguage { get; set; } = "en";
     public bool SingleLine { get; set; }
     // Puts an empty line between paragraphs, which are found from the spacing and size of the lines in the image.
     public bool SeparateParagraphs { get; set; } = true;

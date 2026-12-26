@@ -420,7 +420,8 @@ public sealed partial class PaddleOCREngine
                             !TextPostProcessor.HasCyrillic(lcCore) &&
                             !TextPostProcessor.HasCorruptedLatinToken(lcCore))
                         {
-                            string replacement = strongLatinDiacritic ? lcCore : lcTrim;
+                            string rawReplacement = strongLatinDiacritic ? lcCore : lcTrim;
+                            string replacement = TextPostProcessor.AlignRefinedLatinReplacement(tt.CoreToken, rawReplacement);
                             AddReplacement(byLine, tt.LineIndex, new TextReplacement(tt.Start, tt.End, PreserveOuterPunct(tt.RawToken, replacement)));
                         }
                     }

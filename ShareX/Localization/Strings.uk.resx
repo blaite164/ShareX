@@ -3419,4 +3419,13 @@
   <data name="YourSystemAdminDisabledTheUploadFeature" xml:space="preserve">
     <value>Ваш системний адміністратор вимкнув функцію вивантаження.</value>
   </data>
+  <data name="TaskSettingsWindow_OCREngine" xml:space="preserve">
+    <value>Рушій OCR:</value>
+  </data>
+  <data name="TaskSettingsWindow_DefaultLanguage" xml:space="preserve">
+    <value>Мова за замовчуванням:</value>
+  </data>
+  <data name="TaskSettingsWindow_OCRLanguagesAreUnavailable" xml:space="preserve">
+    <value>Мови OCR недоступні</value>
+  </data>
 </root>

@@ -33,6 +33,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using ShareX.AvaloniaUI.Controls;
+using ShareX.OCR;
 using ShareX.HelpersLib;
 using ShareX.Icons;
 using ShareX.ImageEditor.Integration;
@@ -732,6 +733,57 @@ internal sealed class TaskSettingsPageBuilder
     private Control BuildOcrPage()
     {
         OCROptions options = _settings.CaptureSettings.OCROptions;
+
+        (OCREngineType Engine, string Label)[] engineItems =
+        [
+            (OCREngineType.PaddleOCR, "PaddleOCR"),
+            (OCREngineType.WindowsOCR, "Windows OCR")
+        ];
+
+        OCRLanguageOption[] paddleLanguages = OCRHelper.AvailablePaddleLanguages;
+        ComboBox paddleLanguageCombo = ObjectCombo(
+            paddleLanguages,
+            () => paddleLanguages.FirstOrDefault(x => x.LanguageTag.Equals(options.PaddleLanguage, StringComparison.OrdinalIgnoreCase)) ?? paddleLanguages[0],
+            value => options.PaddleLanguage = value.LanguageTag,
+            value => value.DisplayName);
+        Control paddleLanguageRow = Row(Strings.TaskSettingsWindow_DefaultLanguage, paddleLanguageCombo);
+
+        ComboBox windowsLanguageCombo;
+        OCRLanguageOption[] winLanguages = OCRHelper.AvailableWindowsLanguages;
+        if (winLanguages.Length > 0)
+        {
+            OCRLanguageOption selectedWin = winLanguages.FirstOrDefault(x => x.LanguageTag.Equals(options.WindowsLanguage, StringComparison.OrdinalIgnoreCase)) ?? winLanguages[0];
+            options.WindowsLanguage = selectedWin.LanguageTag;
+            windowsLanguageCombo = ObjectCombo(
+                winLanguages,
+                () => winLanguages.FirstOrDefault(x => x.LanguageTag.Equals(options.WindowsLanguage, StringComparison.OrdinalIgnoreCase)) ?? winLanguages[0],
+                value => options.WindowsLanguage = value.LanguageTag,
+                value => value.DisplayName);
+        }
+        else
+        {
+            windowsLanguageCombo = new ComboBox { IsEnabled = false, PlaceholderText = Strings.TaskSettingsWindow_OCRLanguagesAreUnavailable };
+            windowsLanguageCombo.Classes.Add("form-control");
+        }
+        Control windowsLanguageRow = Row(Strings.TaskSettingsWindow_DefaultLanguage, windowsLanguageCombo);
+
+        void UpdateLanguageVisibility()
+        {
+            paddleLanguageRow.IsVisible = options.Engine == OCREngineType.PaddleOCR;
+            windowsLanguageRow.IsVisible = options.Engine == OCREngineType.WindowsOCR;
+        }
+
+        ComboBox engineCombo = ObjectCombo(
+            engineItems,
+            () => engineItems.FirstOrDefault(x => x.Engine == options.Engine),
+            value =>
+            {
+                options.Engine = value.Engine;
+                UpdateLanguageVisibility();
+            },
+            value => value.Label);
+        UpdateLanguageVisibility();
+
         BoundValue<bool> silent = new(options.Silent, value => options.Silent = value);
         CheckBox autoCopy = Check(Strings.TaskSettingsWindow_AutomaticallyCopyResultsToClipboard, () => options.AutoCopy, value => options.AutoCopy = value);
         BindEnabled(autoCopy, silent, invert: true);
@@ -740,6 +792,9 @@ internal sealed class TaskSettingsPageBuilder
 
         return Page("capture-ocr", Strings.TaskSettingsWindow_OCR, AppIcons.TextRecognition,
             EnabledCard(_captureOverride, Strings.TaskSettingsWindow_OpticalCharacterRecognition,
+                Row(Strings.TaskSettingsWindow_OCREngine, engineCombo),
+                paddleLanguageRow,
+                windowsLanguageRow,
                 Check(Strings.TaskSettingsWindow_ProcessOCRSilently, silent), autoCopy,
                 closePrevious));
     }

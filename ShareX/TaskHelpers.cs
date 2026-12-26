@@ -2140,7 +2140,7 @@ namespace ShareX
                             async imageData =>
                             {
                                 using Bitmap source = SkiaImageHelpers.ByteArrayToBitmap(imageData);
-                                return await OCRHelper.Recognize(source);
+                                return await OCRHelper.Recognize(source, options);
                             },
                             async () =>
                             {
@@ -2178,7 +2178,7 @@ namespace ShareX
 
                 OCROptions options = taskSettings.CaptureSettingsReference.OCROptions;
 
-                string result = await OCRHelper.OCR(bmp, options.SingleLine, options.SeparateParagraphs);
+                string result = await OCRHelper.OCR(bmp, options, options.SingleLine, options.SeparateParagraphs);
 
                 if (!string.IsNullOrEmpty(result))
                 {
